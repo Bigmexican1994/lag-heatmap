@@ -128,7 +128,7 @@ START_VALUE = {"/d", "/node", "/affinity", "/machine"}
 
 def _named(w):
     """folder\\file if this word is a script by its ending, or nothing."""
-    if not re.fullmatch(r"[^\"|<>*?]+" + EXT, w, re.I):
+    if not re.fullmatch(r"[^\"|<>*?;,=]+" + EXT, w, re.I):          # ; , and = separate words for cmd, so it can be two things
         return ""
     p = w.replace("/", "\\")
     folder = os.path.basename(os.path.dirname(p))
@@ -162,16 +162,20 @@ def _script_in(host, args, depth=0):
         only = words[i + 1][0] if i + 2 == len(words) else ""           # one quoted word: the command is inside it
         if host == "cmd":
             if low[:2] in ("/c", "/k"):
-                return _command(w[2:] + " " + rest if len(w) > 2 else only or rest, depth)
+                line = args[at + 2:].strip()
+                last = line.rfind('"')
+                if line[:1] == '"' and last and not (line.count('"') == 2 and os.path.isfile(line[1:last])):
+                    line = line[1:last] + line[last + 1:]               # cmd's own rule: the first and the last quote go, unless they hold one path
+                return _command(line, depth, host)
         elif host == "powershell":
             if low in ("-file", "-f", "-fi", "-fil"):
                 return _named(words[i + 1][0]) if rest else ""
             if low == "-c" or "-command".startswith(low) and len(low) > 2:
-                return _command(only or rest, depth)
+                return _command(only or rest, depth, host)
             if low.startswith("-e") and low not in VALUE[host]:         # -EncodedCommand
                 return ""
             if not low.startswith("-"):
-                return _command(args[at:], depth)
+                return _command(args[at:], depth, host)
         elif host == "wscript":
             if not low.startswith("//"):
                 return _named(w)
@@ -180,7 +184,7 @@ def _script_in(host, args, depth=0):
         elif host == "python" and w.startswith("-c") or host == "node" and re.match(r"-[ep]|--(eval|print|run)(=|$)", w):
             return ""                                                   # code typed on the command line has no name
         elif host == "bash" and re.fullmatch(r"-[a-z]*c[a-z]*", w):
-            return _command(words[i + 1][0], depth) if rest else ""
+            return _command(words[i + 1][0], depth, host) if rest else ""
         elif not w.startswith("-"):
             return _named(w)
         elif host in ALONE and w not in VALUE[host] and not re.fullmatch(ALONE[host], w):
@@ -189,29 +193,32 @@ def _script_in(host, args, depth=0):
     return ""
 
 
-def _command(text, depth):
-    """The first script that a command line inside a command line RUNS: `cd x && call y.cmd z` is y.cmd."""
+def _command(text, depth, shell):
+    """The first script that a command line inside a command line RUNS: `cd x && call y.cmd z` is y.cmd.
+    shell: cmd, powershell or bash. For cmd a ; only separates words, for the other two it starts a new command."""
     if depth > 4:
         return ""
-    if re.fullmatch(r"[A-Za-z]:[\\/][^\"'|<>*?=&;]*" + EXT, text.strip(), re.I) and not re.search(r"\s[-/]|" + EXT[:-1] + r"|exe|com)\s", text.strip(), re.I):
-        return _named(text.strip())                                     # one path, spaces allowed
-    pieces, quote = [""], ""
+    if " " in text.strip() and os.path.isfile(text.strip()):            # one path with spaces in it. Only the disk can tell that from a command and its words
+        return _named(text.strip())
+    pieces, quote = [["", False]], ""
     for ch in text:
-        if not quote and ch in "&|;\n":
-            pieces.append("")
+        if not quote and ch in ("&|\n" if shell == "cmd" else "&|;\n"):
+            pieces.append(["", ch == "&"])
             continue
         quote = ("" if ch == quote else quote) if quote else ch if ch in "\"'" else ""
-        pieces[-1] += ch
-    for piece in pieces:
+        pieces[-1][0] += ch
+    for piece, called in pieces:                                        # called: PowerShell's & "one path", never a whole command
         words = _words(piece, True)
         while words and (words[0][0].lower() in ("", "@", "@call", "call", ".", "{", "(", "try", "exec", "source", "start", "env", "nohup") or re.fullmatch(r"\w+=\S*", words[0][0])
                          or words[0][0].lower() in START or words[0][0].lower() in START_VALUE):
-            if words.pop(0)[0].lower() in START_VALUE and words:
+            first = words.pop(0)[0].lower()
+            called = called or first == "."
+            if words and (first in START_VALUE or first == "start" and shell == "cmd" and piece[words[0][1]] == '"'):       # start "title" program
                 words.pop(0)
         if not words:
             continue
-        if " " in words[0][0] and not _named(words[0][0]):              # a whole command inside quotes
-            found = _command(words[0][0], depth + 1)
+        if " " in words[0][0] and shell == "powershell" and not called and not os.path.isfile(words[0][0]):      # a whole command inside quotes. For cmd and bash it is one path
+            found = _command(words[0][0], depth + 1, shell)
             if found:
                 return found
             continue
@@ -233,7 +240,7 @@ def label_of(name, cmd):
     if name.lower() not in SCRIPT_HOSTS or len(words) < 2:
         return short
     found = _script_in(short.lower(), cmd[words[1][1]:])
-    return found.replace("python -m", short + " -m", 1) if found else short
+    return found.replace("python -m", short + " -m", 1) if found and short.lower().startswith("py") else found or short
 
 
 GAMES = {"cod", "cs2", "valorant-win64-shipping", "fortniteclient-win64-shipping", "r5apex", "r5apex_dx12", "overwatch",

@@ -212,6 +212,15 @@ with tempfile.TemporaryDirectory() as T:
                                                           ("python.exe", "python - ClientA/SECRET1.py"), ("node.exe", "node - SECRET1.js"), ("bash.exe", "bash -s SECRET1.sh"), ("node.exe", "node --some-new-option SECRET1.js app.js"),
                                                           ("node.exe", "node --eval=1 ClientA/SECRET1.js"), ("node.exe", "node --print=1 SECRET1.js"), ("node.exe", "node --test-name-pattern=x --eval=1 SECRET1.js"), ("node.exe", "node -p1 SECRET1.js"))]
         check("heatmap: a file handed to a program is not the script", "SECRET1" not in "".join(handed), str(handed))
+        os.makedirs(p("my jobs"))
+        open(p(r"my jobs\night run.cmd"), "w").close()
+        there = p(r"my jobs\night run.cmd")
+        shells = [("cmd.exe", r"cmd /c dir *.js;SECRET1.js", "cmd"), ("cmd.exe", "cmd /c echo one;SECRET1.js", "cmd"), ("cmd.exe", "cmd /c dir;SECRET1.js", "cmd"), ("bash.exe", "bash -c 'cd /x; ./b/run.sh'", r"b\run.sh"),
+                  ("cmd.exe", r"cmd /c C:\Windows\System32\findstr SECRET1 old.py", "cmd"), ("cmd.exe", r'cmd /c "C:\Windows\System32\findstr SECRET1 old.py"', "cmd"), ("cmd.exe", r'cmd /c "findstr SECRET1 old.py" & dir', "cmd"),
+                  ("cmd.exe", r'cmd /c start "SECRET1.js" C:\a\jobs\x.cmd', r"jobs\x.cmd"), ("cmd.exe", 'cmd /c "%s"' % there, r"my jobs\night run.cmd"), ("cmd.exe", 'cmd /c ""%s" SECRET1"' % there, r"my jobs\night run.cmd"),
+                  ("cmd.exe", "cmd /c python -m unittest SECRET1", "python -m unittest"), ("powershell.exe", "powershell -c \"'SECRET1 notes.ps1'\"", "powershell")]
+        got = [heatmap.label_of(n, c) for n, c, _ in shells]
+        check("heatmap: every shell is read by its own rules", got == [w for _, _, w in shells], str(got))
         plain = [heatmap.label_of(n, c) for n, c in (("python.exe", r"python -u -X utf8 C:\a\jobs\t.py x"), ("node.exe", "node --no-warnings --max-old-space-size=4096 --inspect C:/a/web/app.js"), ("bash.exe", "bash -x --norc C:/a/b/run.sh"))]
         check("heatmap: scripts behind everyday options still show", plain == [r"jobs\t.py", r"web\app.js", r"b\run.sh"], str(plain))
         check("heatmap: a script behind start /min still shows", heatmap.label_of("cmd.exe", r'cmd /c start "" /min /b jobs\nightly.cmd') == r"jobs\nightly.cmd", "")
