@@ -322,6 +322,29 @@ def spread(row, work, a, b, every, cols):
         row[c] += work * max(0.0, end - max(a, c * every)) / (b - a)
 
 
+def passed_on(boss, kid, name):
+    """Is this only the same start once more? `cmd /c python x.py` is two programs, and one start of x.py. And the python
+    of a virtual environment is a small program that starts the real one, with the same words. boss, kid: the two command lines. name: the one that started it."""
+    cut = [_words(x) for x in (boss, kid)]
+    if min(map(len, cut)) < 2:
+        return False
+    flat = lambda s: re.sub(r"[\s\"'()]+", " ", s).strip()
+    own, told = (flat(x[w[1][1]:]) for x, w in zip((boss, kid), cut))
+    if name not in ("cmd.exe", "powershell.exe", "pwsh.exe", "bash.exe", "sh.exe"):
+        return told == own and flat(cut[0][0][0]).lower() != flat(cut[1][0][0]).lower()
+    host, i = "cmd" if name == "cmd.exe" else "bash" if name in ("bash.exe", "sh.exe") else "powershell", 1
+    while host != "cmd":                            # only its own options count. After them comes the command, and that has options of its own
+        if i >= len(cut[0]):
+            return False
+        w = cut[0][i][0] if host == "bash" else cut[0][i][0].lower()
+        if re.fullmatch(r"-[a-z]*c[a-z]*", w) if host == "bash" else not w.startswith("-") or w == "-c" or "-command".startswith(w) and len(w) > 2:
+            break
+        if host == "powershell" and w in FILE or not w.startswith("-"):
+            return False                            # it runs a script file itself, so this one was started by that script
+        i += 2 if w in VALUE[host] else 1
+    return told in own or bool(re.search(r"[%$!]", own))          # %MODE% reads different by the time it is handed on
+
+
 def watch(seconds, every, look):
     """Looks every `look` seconds (most helper programs live under one second) and adds up per `every`."""
     label, line, rows, starts = {}, {}, collections.defaultdict(collections.Counter), collections.Counter()
@@ -342,27 +365,6 @@ def watch(seconds, every, look):
         label[k] = lab
         return lab
 
-    def passed_on(boss, k, name):
-        """Is this only the same start once more? `cmd /c python x.py` is two programs, and one start of x.py. And the python
-        of a virtual environment is a small program that starts the real one, with the same words. name: the one that started it."""
-        cut = [_words(line[x]) for x in (boss, k)]
-        if min(map(len, cut)) < 2:
-            return False
-        flat = lambda s: re.sub(r"[\s\"'()]+", " ", s).strip()
-        own, told = (flat(line[x][w[1][1]:]) for x, w in zip((boss, k), cut))
-        if name not in ("cmd.exe", "powershell.exe", "pwsh.exe", "bash.exe", "sh.exe"):
-            return told == own and flat(cut[0][0][0]).lower() != flat(cut[1][0][0]).lower()
-        host, i = "cmd" if name == "cmd.exe" else "bash" if name in ("bash.exe", "sh.exe") else "powershell", 1
-        while host != "cmd":                            # only its own options count. After them comes the command, and that has options of its own
-            if i >= len(cut[0]):
-                return False
-            w = cut[0][i][0] if host == "bash" else cut[0][i][0].lower()
-            if re.fullmatch(r"-[a-z]*c[a-z]*", w) if host == "bash" else not w.startswith("-") or w == "-c" or "-command".startswith(w) and len(w) > 2:
-                break
-            if host == "powershell" and w in FILE or not w.startswith("-"):
-                return False                            # it runs a script file itself, so this one was started by that script
-            i += 2 if w in VALUE[host] else 1
-        return told in own or bool(re.search(r"[%$!]", own))          # %MODE% reads different by the time it is handed on
     prev = snapshot()
     ids = {k[0]: k for k in prev}
     for k, v in prev.items():                       # name what already runs before the clock starts
@@ -385,7 +387,7 @@ def watch(seconds, every, look):
             lab = tag(k, v, cur, ids)
             boss = ids.get(v[1])
             if base is None and k[1] / 1e7 - EPOCH > t0 - 1 and v[0].lower() != "conhost.exe":      # the console helper only tags along
-                if boss in fresh and boss[1] <= k[1] and label[boss] == lab and passed_on(boss, k, cur[boss][0].lower()):
+                if boss in fresh and boss[1] <= k[1] and label[boss] == lab and passed_on(line[boss], line[k], cur[boss][0].lower()):
                     fresh.discard(boss)                     # counted already. The next one that it starts is a new start
                 else:
                     starts[lab] += 1
@@ -485,7 +487,7 @@ def compare(d, old):
     for what, key, div, small in (("chip, cores", "cores", 1.0, 0.05), ("memory, GB", "mem", 2**30, 0.15)):
         diff = {k: (d[key].get(k, 0) - old[key].get(k, 0)) / div for k in set(d[key]) | set(old[key])}
         big = sorted((k for k in diff if abs(diff[k]) >= small), key=lambda k: -abs(diff[k]))[:10]
-        print("  %-12s %+.2f in all | %s" % (what, sum(diff.values()), " | ".join("%s %+.2f" % (k, diff[k]) for k in big) or "nothing moved"))
+        print("  %-12s %+.2f in all | %s" % (what, sum(diff.values()), " | ".join("%s %+.2f" % (k, diff[k]) for k in big) or "no single program moved by %.2f or more" % small))
     print("  One look each way is a hint, not proof: what was open differs. Prove a fix with bench.py --numbers.")
 
 
@@ -507,12 +509,18 @@ def main():
         try:
             with open(f, encoding="utf-8") as g:
                 d = json.load(g)
-            return d if all(k in d for k in ("when", "seconds", "machine", "cores", "mem")) else None
-        except (OSError, ValueError, TypeError):
+            return d if d["seconds"] > 0 and d["machine"]["uptime_h"] >= 0 and "when" in d and sum(d["cores"].values()) + sum(d["mem"].values()) >= 0 else None
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
             return None
+
+    def age(f):
+        try:
+            return os.path.getmtime(f)
+        except OSError:
+            return 0.0
     before, others = a.compare, 0
     if before == "last":                            # the newest run of about the same length, or none
-        past = sorted((os.path.join(a.out, f) for f in (os.listdir(a.out) if os.path.isdir(a.out) else []) if f.startswith("heatmap-") and f.endswith(".json")), key=os.path.getmtime)
+        past = sorted((os.path.join(a.out, f) for f in (os.listdir(a.out) if os.path.isdir(a.out) else []) if f.startswith("heatmap-") and f.endswith(".json")), key=age)
         past = [(f, d) for f, d in ((f, saved(f)) for f in past) if d]
         others = len(past)
         past = [f for f, d in past if 0.6 <= d["seconds"] / a.seconds <= 1.7]

@@ -48,7 +48,7 @@ def luck(b, a):
     Counted exactly, so the order of the readings does not matter. Only two big files, with more than about 120 different
     readings each, are too much for that. Then the bell curve does it. It is smooth and the real thing goes in steps, so it
     gets half of the widest step taken off. And when most readings are the same and a few are far out, far off sums are more common than
-    the bell curve says, above all with few readings on one side. That is added (peak). So it says "luck" too often, not too rarely."""
+    the bell curve says, above all with few readings on one side. That is added (peak), and a seventh of it all on top for what is left. So close to the line it says "luck" too often, not too rarely."""
     both, twice = sorted(b + a), {}
     for i, v in enumerate(both):                            # twice the rank, so that ties that share one stay whole numbers
         twice.setdefault(v, [i, i])[1] = i
@@ -69,7 +69,7 @@ def luck(b, a):
         z = max(0, abs(lean) - max(y - x for x, y in zip(ranks, ranks[1:])) / 2.0) / math.sqrt(spread)
         off = [x - (total - 1) for x in r]                  # how far each rank is from the middle
         peak = max(0, total * sum(x ** 4 for x in off) / float(sum(x * x for x in off)) ** 2 - 3) / k
-        p = min(1.0, math.erfc(z / math.sqrt(2)) + peak * max(0, z ** 3 - 3 * z) / 12.0 * math.exp(-z * z / 2) * math.sqrt(2 / math.pi))
+        p = min(1.0, 1.15 * (math.erfc(z / math.sqrt(2)) + peak * max(0, z ** 3 - 3 * z) / 12.0 * math.exp(-z * z / 2) * math.sqrt(2 / math.pi)))
         return max(p, 0.003) if peak > 0.02 else p, lean / 2.0          # and for such readings nobody can trust it when it says less than that
     ways = [1] + [0] * k                                    # one long number per group size: its digits say how many ways lead to each sum
     for x in small:

@@ -91,7 +91,7 @@ def main():
     if not 0 < a.seconds < 1e6:
         ap.error("--seconds has to be more than zero")
     snap = H.snapshot()
-    known, kids = {}, {}                    # key -> (name, label, parent key)
+    known, kids = {}, {}                    # key -> (name, label, parent key, what is safe to show, the whole line)
 
     def learn(k, v, ids):
         if k not in known:
@@ -99,7 +99,7 @@ def main():
             cmd = H.command_line(k[0]) if low in H.HOSTS and low != "conhost.exe" else ""
             pk = ids.get(v[1])
             pk = pk if pk and pk != k and pk[1] <= k[1] else None
-            known[k] = (v[0], H.label_of(v[0], cmd), pk, shown(cmd, a.full))
+            known[k] = (v[0], H.label_of(v[0], cmd), pk, shown(cmd, a.full), cmd)
         return known[k]
     ids = {k[0]: k for k in snap}
     for k, v in snap.items():
@@ -115,21 +115,30 @@ def main():
             learn(k, v, ids)
             kids[k] = (v[2], now)
     dur = time.time() - t0
-    groups, times = collections.defaultdict(list), collections.Counter()
+    groups, times, fits = collections.defaultdict(list), collections.Counter(), 0
     want = a.who.lower()
-    for k, (cpu, last) in kids.items():
-        chain, p, names = [], known[k][2], [known[k][0]]
+    family, fresh = {}, {}                              # cmd /c python x.py is two programs and one start of x.py, just as in the heat map
+    for k in sorted(kids, key=lambda k: k[1]):          # the oldest first, so whoever started one comes before it
+        boss = known[k][2]
+        first = fresh.pop(boss) if boss in fresh and known[boss][1] == known[k][1] and H.passed_on(known[boss][4], known[k][4], known[boss][0].lower()) else k
+        family.setdefault(first, []).append(k)
+        fresh[k] = first
+    for k, all_ in family.items():
+        cpu, last = sum(kids[x][0] for x in all_), kids[k][1]
+        chain, p, names = [], known[k][2], [known[x][0] for x in all_]
         while p and p in known and len(chain) < 6:
             chain.append(known[p][1])
             names.append(known[p][0])
             p = known[p][2]
-        if want and want not in " ".join([known[k][1]] + chain + names).lower():
-            continue                                    # program by program: cmd and the python behind it can have the same label
+        up, _, own = want.rpartition(" > ")             # the heat map says "x.py > git" for a git that x.py started
+        if want and want not in " ".join([known[k][1]] + chain + names).lower() and not (up and own in " ".join([known[k][1], names[0]]).lower() and up in " ".join(chain).lower()):
+            continue                                    # start by start: another cmd and another python can have the same label
         times[known[k][1]] += 1
+        fits += len(all_)
         groups[(known[k][1], " < ".join(chain) or "(whoever started it is gone)")].append((k, cpu, last - (k[1] / 1e7 - H.EPOCH)))
     print("%d programs started in %.0f s = %.0f a minute, %.2f cores spent by them" % (len(kids), dur, 60 * len(kids) / dur, sum(c for c, _ in kids.values()) / dur))
     if want:
-        print("%d of them have \"%s\" in their name, their script or in who started them%s" % (sum(times.values()), a.who, "" if times else ". Nothing to show"))
+        print("%d of them have \"%s\" in their name, their script or in who started them%s" % (fits, a.who, "" if times else ". Nothing to show"))
         if not times:
             return
     print("\n%9s %7s %8s  %s" % ("a minute", "cores", "life ms", "what  <  who started it  <  who started that"))

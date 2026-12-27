@@ -125,6 +125,7 @@ Everything. The scripts send nothing anywhere. Pictures and data go in `runs/`, 
 - Graphics card numbers are read from NVIDIA cards only.
 - It knows many games by name, not all of them. Add yours, one per line, in `games.txt`.
 - A program that lives less than a tenth of a second can slip past the heat map.
+- `cmd /c "jobs\Night Shift.cmd"` shows up as `cmd`. With a space in it, only a full path on a disk of this PC tells a script's name from a script and its words, so without one no name is shown.
 
 ## Standing on
 

@@ -247,7 +247,7 @@ with tempfile.TemporaryDirectory() as T:
         bench.COUNT = 0
         off.append((exact, bench.luck(b, a)[0]))
         bench.COUNT = most
-    check("bench: with hundreds of readings the bell curve is never the more lenient one", len({e for e, _ in off}) > 25 and all(k >= e * 0.97 for e, k in off if 0.001 < e < 0.2), str(off))
+    check("bench: with hundreds of readings the bell curve is never the more lenient one", len({e for e, _ in off}) > 25 and all(k >= min(1, e * 1.1) for e, k in off if 0.001 < e < 0.2), str(off))
     off = []
     for n, late in [(8, 0.5), (10, 0.4), (10, 0.3), (20, 0.25), (5, 0.6)] * 6:          # few readings against many, and nearly all of them the same
         b, a, most = [16.0 + 17 * (rng.random() < late) for _ in range(n)], [16.0 + 17 * (rng.random() < 0.03) for _ in range(300)], bench.COUNT
@@ -255,7 +255,18 @@ with tempfile.TemporaryDirectory() as T:
         bench.COUNT = 0
         off.append((exact, bench.luck(b, a)[0]))
         bench.COUNT = most
-    check("bench: nor with ten readings against hundreds", len({e for e, _ in off}) > 8 and all(k >= e * 0.97 for e, k in off if e < 0.2), str(off))
+    check("bench: nor with ten readings against hundreds", len({e for e, _ in off}) > 8 and all(k >= min(1, e * 1.1) for e, k in off if 0.003 < e < 0.2) and all(k >= 0.003 for _, k in off), str(off))
+    import flame
+    keep = flame.spy, flame.subprocess.run, sys.argv
+    flame.spy, sys.argv = lambda: "py-spy", ["flame.py", "run", "--out", p("spy"), "--", p("mute.py"), "--note", "Jane Doe owes 500"]
+    flame.subprocess.run = lambda args, **k: type("R", (), {"returncode": 1, "stdout": "", "stderr": "Error: could not start " + " ".join(args)})
+    try:
+        flame.main()
+        said = "no error"
+    except SystemExit as e:
+        said = str(e)
+    flame.spy, flame.subprocess.run, sys.argv = keep
+    check("flame: when the recorder fails, what the script was given is not repeated", "could not read it" in said and "[hidden]" in said and "Jane" not in said, said)
     many = [[rng.gauss(m, 5) for _ in range(400)] for m in (100, 103)]
     t = time.time()
     k = bench.luck(*many)[0]
@@ -479,6 +490,26 @@ with tempfile.TemporaryDirectory() as T:
             starts.main()
         heatmap.snapshot, heatmap.command_line, sys.argv, _ = real_
         check("starts: --who cmd.exe leaves out a Python with the same label", [float(x) <= 300 for x in re.findall(r"^ *(\d+) .*old\.py", said.getvalue(), re.M)] == [True] and "-u" not in said.getvalue(), said.getvalue())
+        def ask_starts(new, cmds, *more):
+            """What starts.py says while these programs show up: (id, age, name, who started it)."""
+            turn, keep, said = [0], (heatmap.snapshot, heatmap.command_line, sys.argv), io.StringIO()
+            def pretend():
+                turn[0] += 1
+                return dict([((1, 1), ("explorer.exe", 0, 0.0, 1, 0))] + [((i, born + age), (name, up, 0.0, 1, 0)) for i, age, name, up in new] * (turn[0] > 1))
+            heatmap.snapshot, heatmap.command_line, sys.argv = pretend, lambda pid: cmds.get(pid, ""), ["starts.py", "--seconds", "0.2"] + list(more)
+            try:
+                with contextlib.redirect_stdout(said):
+                    starts.main()
+            finally:
+                heatmap.snapshot, heatmap.command_line, sys.argv = keep
+            return said.getvalue()
+        got = ask_starts([(50, 0, "cmd.exe", 1), (51, 5, "python.exe", 50)], {50: r"cmd /c python C:\a\old.py", 51: r"python C:\a\old.py"})
+        check("starts: a script behind cmd /c is one start, as in the heat map", r"started once: a\old.py" in got and "2 programs started" in got, got)
+        got = ask_starts([(50, 0, "cmd.exe", 1), (51, 5, "python.exe", 50), (52, 9, "python.exe", 50)], {50: r"cmd /c python C:\a\old.py & python C:\a\old.py", 51: r"python C:\a\old.py", 52: r"python C:\a\old.py"})
+        check("starts: twice through one command window is two starts", r"started once" not in got and len(re.findall(r"  a\\old.py  <  ", got)) == 2, got)
+        git = [(50, 0, "python.exe", 1), (51, 5, "git.exe", 50), (52, 7, "git.exe", 50), (53, 8, "git.exe", 1)]
+        got = ask_starts(git, {50: r"python C:\a\sync.py", 51: "git status", 52: "git status", 53: "git status"}, "--who", r"a\sync.py > git")
+        check("starts: --who takes a name the way the heat map writes it", got.count("  git  <  ") == 1 and "\n2 of them have" in got, got)
         turn[0], real_ = 0, (heatmap.snapshot, heatmap.command_line, sys.argv, time.sleep)
         def pretend():
             turn[0] += 1
@@ -497,12 +528,19 @@ with tempfile.TemporaryDirectory() as T:
         check("starts: --who that fits nothing says so", '0 of them have "nobody"' in none.getvalue() and "a minute " not in none.getvalue(), none.getvalue())
         half = heatmap.page({"cores": {"x": 1.0}, "cols": 4, "rows": {"x": [1, 1, 1, 1]}, "seconds": 2.0, "procs": 1, "mem": {}, "starts": {}}, heatmap.machine(), 5, "t")
         check("heatmap: half a second is not shown as 0", "0.5 to 1 s" in half and "0 to 0 s" not in half, "")
+        said, then = io.StringIO(), {"when": "then", "machine": {"uptime_h": 1.0}, "cores": {}, "mem": {}}
+        with contextlib.redirect_stdout(said):
+            heatmap.compare({"cores": {}, "mem": {"p%d" % i: 0.14 * 2**30 for i in range(10)}}, then)
+        check("heatmap: ten small changes add up, and that is not called nothing", "+1.40 in all" in said.getvalue() and "nothing moved" not in said.getvalue() and "no single program moved by 0.15" in said.getvalue(), said.getvalue())
         old = json.load(open(p("heatmap-h1.json"), encoding="utf-8"))
         json.dump(old, open(p("heatmap-h3.json"), "w", encoding="utf-8"))
         os.makedirs(p("runs"))
         first = run("heatmap.py", "--seconds", "1", "--out", p("runs"), "--name", "a", "--compare", "last")
         open(p("runs/heatmap-empty.json"), "w").close()
+        json.dump(dict(old, seconds=None), open(p("runs/heatmap-null.json"), "w", encoding="utf-8"))
         other = run("heatmap.py", "--seconds", "3", "--out", p("runs"), "--name", "b", "--compare", "last")
+        null = run("heatmap.py", "--seconds", "1", "--out", p("runs"), "--name", "d", "--compare", p("runs/heatmap-null.json"))
+        check("heatmap: a recording that does not say how long it was is no crash", null[0] != 0 and "STOPPED" in null[1] and "Traceback" not in null[1], str(null))
         broken = run("heatmap.py", "--seconds", "1", "--out", p("runs"), "--name", "c", "--compare", p("runs/heatmap-empty.json"))
         check("heatmap: --compare last says why there is nothing to compare with, and an empty recording is no crash",
               first[0] == 0 and "there is no earlier run" in first[1] and other[0] == 0 and "about as long" in other[1] and broken[0] != 0 and "STOPPED" in broken[1] and "Traceback" not in first[1] + other[1] + broken[1], str((first, other, broken)))
