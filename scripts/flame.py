@@ -52,6 +52,21 @@ def file_of(url):
     return "page" if not last or not here and not re.fullmatch(r"[\w.+-]{1,80}\.(?:[mc]?[jt]s|[jt]sx|vue|svelte|css|wasm)", last, re.I) else last
 
 
+def tell_apart(frames):
+    """(name, file, where it starts) for each function, so that no two different ones look the same. Two files can have
+    the same name: then each gets a number. And in a packed file everything starts on line 1: then the column is told, too."""
+    urls, columns, out = collections.defaultdict(list), collections.defaultdict(set), {}
+    for f in frames.values():
+        if f["functionName"] != "(root)" and f["url"] not in urls[file_of(f["url"])]:
+            urls[file_of(f["url"])].append(f["url"])
+        columns[f["functionName"], f["url"], f["lineNumber"]].add(f.get("columnNumber", 0))
+    for nid, f in frames.items():
+        name, same = file_of(f["url"]), urls[file_of(f["url"])] or [f["url"]]
+        out[nid] = (f["functionName"] or "(anonymous)", name + (" #%d" % (same.index(f["url"]) + 1) if len(same) > 1 and f["url"] in same else ""),
+                    "line %d" % (f["lineNumber"] + 1) + (", column %d" % (f.get("columnNumber", 0) + 1) if len(columns[f["functionName"], f["url"], f["lineNumber"]]) > 1 else ""))
+    return out
+
+
 def read_cpuprofile(path):
     p = json.load(open(path, encoding="utf-8"))
     nodes = {n["id"]: n for n in p["nodes"]}
@@ -59,14 +74,15 @@ def read_cpuprofile(path):
     spent = collections.Counter()
     for sid, dt in zip(p.get("samples", []), p.get("timeDeltas", [])):
         spent[sid] += max(dt, 0)
-    out = collections.Counter()
+    out, known = collections.Counter(), tell_apart({k: n["callFrame"] for k, n in nodes.items()})
     for nid, us in spent.items():
         stack, ticks = [], [t for t in nodes.get(nid, {}).get("positionTicks", []) if t["ticks"] > 0]
-        name, where = (nodes[nid]["callFrame"]["functionName"] or "(anonymous)", file_of(nodes[nid]["callFrame"]["url"])) if nid in nodes else ("", "")
+        name, where, begins = known.get(nid, ("", "", ""))
+        name += " (starts at %s)" % begins if "column" in begins else ""
         while nid in nodes:
             f = nodes[nid]["callFrame"]
             if f["functionName"] != "(root)":
-                stack.append("%s (%s, starts at line %d)" % (f["functionName"] or "(anonymous)", file_of(f["url"]), f["lineNumber"] + 1))
+                stack.append("%s (%s, starts at %s)" % known[nid])
             nid = parent.get(nid)
         if stack and not stack[-1].startswith(("(idle) (native", "(program) (native")):
             stack = tuple(reversed(stack))

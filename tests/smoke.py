@@ -109,6 +109,14 @@ with tempfile.TemporaryDirectory() as T:
     ends = [flame.file_of(u) for u in ("https://h/reset/jane.doe@example.com.html", "https://h/reset/SECRET1.html", "https://h/u/SECRET1.php", "https://h/jane@x.org.js", "https://h/@jane/app.js", "file:///C:/x/index.html")]
     check("flame: a web PAGE is not named, it can be an email address", ends == ["page"] * 4 + ["app.js", "index.html"], str(ends))
 
+    # Two different functions with the same name, file name and line are not one slow function.
+    for what, one, two, want in (("two files of the same name", ("file:///a/one/index.js", 0), ("file:///a/two/index.js", 0), "#1"), ("a packed file with all on one line", ("file:///a/app.min.js", 100), ("file:///a/app.min.js", 900), "column 101")):
+        same = [{"id": 2 + i, "callFrame": {"functionName": "run", "url": u, "lineNumber": 0, "columnNumber": c}, "positionTicks": [{"line": 1, "ticks": 1}] * (i % 2)} for i, (u, c) in enumerate((one, one, two, two))]
+        big = {"id": 6, "callFrame": {"functionName": "slow", "url": "file:///a/s.js", "lineNumber": 0, "columnNumber": 0}}
+        json.dump({"nodes": [dict(fn(1, "(root)", [2, 3, 4, 5, 6]))] + same + [big], "samples": [2, 3, 4, 5, 6], "timeDeltas": [15, 15, 15, 15, 40]}, open(p("s.cpuprofile"), "w"))
+        code, out = run("flame.py", "cpuprofile", p("s.cpuprofile"), "--out", T, "--name", "s")
+        check("flame: does not add up " + what, re.search(r"where\n +40\.0% +40\.0% +slow", out) is not None and want in out, out)
+
     fn2 = {"id": 2, "callFrame": {"functionName": "slow", "url": "file:///a.js", "lineNumber": 9}}
     json.dump({"nodes": [dict(fn(1, "(root)", [2])), fn2], "samples": [2, 2], "timeDeltas": [5, 5]}, open(p("z.cpuprofile"), "w"))
     code, out = run("flame.py", "cpuprofile", p("z.cpuprofile"), "--out", T, "--name", "z")
@@ -172,7 +180,14 @@ with tempfile.TemporaryDirectory() as T:
     code, out = run("bench.py", *pair("tells.py", "quiet.py"))
     check("bench: a report that went missing from the error stream is refused", code != 0 and "error stream" in out, out)
     code, out = run("bench.py", *pair("clock.py", "clock.py"))
-    check("bench: an error stream that always changes is a note, not a failure", code == 0 and "NOTE" in out and "same answer both ways: yes" in out, out)
+    check("bench: an error stream that always changes needs your word for it", code != 0 and "--answer-only" in out, out)
+    code, out = run("bench.py", *pair("clock.py", "clock.py"), "--answer-only")
+    check("bench: and with your word it goes on", code == 0 and "same answer both ways: yes" in out, out)
+    for f, t in (("ones.txt", "1 " * 9), ("zeros.txt", "0 " * 9)):
+        open(p(f), "w").write(t)
+    for b, a, word in (("ones.txt", "zeros.txt", "FASTER"), ("zeros.txt", "ones.txt", "SLOWER"), ("zeros.txt", "zeros.txt", "NO REAL DIFFERENCE")):
+        code, out = run("bench.py", "--numbers", p(b), p(a), "--unit", "cores")
+        check("bench: %s to %s is %s, and never so many times as fast" % (b[:-4], a[:-4], word), code == 0 and "VERDICT: " + word in out and "x, 95" not in out, out)
 
     # The same warning, once on one side and nearly every time on the other: that is not the same.
     open(p("warns_once.py"), "w").write("import os, sys\nf = %r\nif not os.path.exists(f):\n    open(f, 'w').close(); sys.stderr.write('disk nearly full')\nprint('Done')\n" % p("w1"))
@@ -218,6 +233,8 @@ with tempfile.TemporaryDirectory() as T:
         shells = [("cmd.exe", r"cmd /c dir *.js;SECRET1.js", "cmd"), ("cmd.exe", "cmd /c echo one;SECRET1.js", "cmd"), ("cmd.exe", "cmd /c dir;SECRET1.js", "cmd"), ("bash.exe", "bash -c 'cd /x; ./b/run.sh'", r"b\run.sh"),
                   ("cmd.exe", r"cmd /c C:\Windows\System32\findstr SECRET1 old.py", "cmd"), ("cmd.exe", r'cmd /c "C:\Windows\System32\findstr SECRET1 old.py"', "cmd"), ("cmd.exe", r'cmd /c "findstr SECRET1 old.py" & dir', "cmd"),
                   ("cmd.exe", r'cmd /c start "SECRET1.js" C:\a\jobs\x.cmd', r"jobs\x.cmd"), ("cmd.exe", 'cmd /c "%s"' % there, r"my jobs\night run.cmd"), ("cmd.exe", 'cmd /c ""%s" SECRET1"' % there, r"my jobs\night run.cmd"),
+                  ("cmd.exe", "cmd /d /c echo apples ^& SECRET1.js", "cmd"), ("powershell.exe", 'powershell -c "Write-Host a `; SECRET1.ps1"', "powershell"), ("bash.exe", r"bash -c 'echo a \; SECRET1.sh'", "bash"),
+                  ("powershell.exe", 'powershell -c "Get-Date # today; SECRET1.ps1"', "powershell"), ("cmd.exe", "cmd /c rem today & SECRET1.js", "cmd"), ("powershell.exe", r"powershell -c $x = 1; Set-Location C:\x; .\jobs\z.ps1", r"jobs\z.ps1"),
                   ("cmd.exe", "cmd /c python -m unittest SECRET1", "python -m unittest"), ("powershell.exe", "powershell -c \"'SECRET1 notes.ps1'\"", "powershell")]
         got = [heatmap.label_of(n, c) for n, c, _ in shells]
         check("heatmap: every shell is read by its own rules", got == [w for _, _, w in shells], str(got))
@@ -230,6 +247,8 @@ with tempfile.TemporaryDirectory() as T:
         like = ['curl --data "--SECRET1"', "curl --data '--SECRET1'", "curl --data --SECRET1", "curl -sd --SECRET1", 'git commit -m "-SECRET1"', 'x "--SECRET1"', "x -- --SECRET1", "python t.py -u --SECRET1"]
         said = [starts.shown(c, False) for c in like]
         check("starts: a value that looks like an option is not shown", "SECRET1" not in "".join(said) and said[0].startswith("--data"), str(said))
+        said = " ".join(starts.shown(c, False) for c in ('curl "--data" --secret1', "curl '--data' --secret1", "tool --odd --data --secret1", "tool -q --data --secret1"))
+        check("starts: what follows a quoted or an unknown option is never shown", "secret1" not in said, said)
         said = [starts.shown(c, False) for c in ("git --no-pager log --oneline --stat", "node --max-old-space-size=4096 --inspect app.js", "powershell -NoProfile -ExecutionPolicy Bypass -File x.ps1")]
         check("starts: real options still show", [x.split("  (")[0] for x in said] == ["--no-pager --oneline --stat", "--max-old-space-size --inspect", "-NoProfile -ExecutionPolicy -File"], str(said))
         asked = []

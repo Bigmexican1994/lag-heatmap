@@ -193,6 +193,11 @@ def _script_in(host, args, depth=0):
     return ""
 
 
+# steps that only get things ready. The script is the first thing that is run after them. Anything else ends the search
+READY = re.compile(r"(cd|chdir|pushd|set|setlocal|export|chcp|sl|set-location|push-location|set-executionpolicy|@?echo\s+off)(?![\w-])|\$[\w:]+\s*=|\[console\]", re.I)
+ESCAPE = {"cmd": "^", "powershell": "`", "bash": "\\"}
+
+
 def _command(text, depth, shell):
     """The first script that a command line inside a command line RUNS: `cd x && call y.cmd z` is y.cmd.
     shell: cmd, powershell or bash. For cmd a ; only separates words, for the other two it starts a new command."""
@@ -200,8 +205,14 @@ def _command(text, depth, shell):
         return ""
     if " " in text.strip() and os.path.isfile(text.strip()):            # one path with spaces in it. Only the disk can tell that from a command and its words
         return _named(text.strip())
-    pieces, quote = [["", False]], ""
-    for ch in text:
+    pieces, quote, skip = [["", False]], "", False
+    for k, ch in enumerate(text):
+        if skip or ch == ESCAPE[shell] and quote != "'" and not (quote and shell == "cmd"):         # the next one is only a character
+            skip = not skip
+            pieces[-1][0] += ch
+            continue
+        if ch == "#" and not quote and shell != "cmd" and not text[:k][-1:].strip():                # the rest is a remark
+            break
         if not quote and ch in ("&|\n" if shell == "cmd" else "&|;\n"):
             pieces.append(["", ch == "&"])
             continue
@@ -229,6 +240,8 @@ def _command(text, depth, shell):
             found = _script_in(host, piece[words[1][1]:], depth + 1)
         if found:
             return found
+        if not READY.match(piece.strip()):
+            break
     return ""
 
 
@@ -318,7 +331,7 @@ def watch(seconds, every, look):
         for k, v in cur.items():
             base = prev.get(k)
             lab = tag(k, v, cur, ids)
-            if base is None and k[1] / 1e7 - EPOCH > t0 - 1:
+            if base is None and k[1] / 1e7 - EPOCH > t0 - 1 and v[0].lower() != "conhost.exe":      # the console helper only tags along
                 starts[lab] += 1
             d = v[2] - (base[2] if base else 0.0)
             if d > 0:

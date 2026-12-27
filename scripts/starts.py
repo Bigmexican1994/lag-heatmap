@@ -64,8 +64,10 @@ def shown(cmd, full):
     names, rest, value = [], 0, False                   # value: this word may belong to the option before it
     words = words[1:]
     for k, (w, at) in enumerate(words):
-        if value or (w, at) not in sure or cmd[at:at + 1] in "\"'":
-            rest, value = rest + 1, False
+        hidden = value or (w, at) not in sure or cmd[at:at + 1] in "\"'"
+        value = w.startswith("-") and "=" not in w and w.lower() not in flags and not w.startswith("--no-")      # hidden or not, it may be an option itself
+        if hidden:
+            rest += 1
             continue
         if w == "--":                                   # nothing after this is an option
             rest += len(words) - k
@@ -75,7 +77,6 @@ def shown(cmd, full):
         m = re.match(r"--[A-Za-z][\w-]*(?==|$)", w) or (re.match(r"-[A-Za-z]+$", w) if w.lower() in WHOLE else re.match(r"-[A-Za-z]", w))
         if m:
             names.append(m.group(0))
-            value = "=" not in w and w.lower() not in flags and not w.startswith("--no-")
         rest += not m or m.group(0) != w
     return " ".join(names[:12]) + ("  (+%d words not shown)" % rest if rest else "") if words else ""
 

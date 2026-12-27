@@ -54,14 +54,16 @@ def luck(b, a, rng, tries=10000):
 
 def judge(b, a, unit, floor, rng):
     mb, ma = st.median(b), st.median(a)
+    ratio = min(b + a) > 0                                  # nothing can be "x times" as much as zero
     boots = sorted(st.median(rng.choices(b, k=len(b))) / max(st.median(rng.choices(a, k=len(a))), 1e-12) for _ in range(5000))
     lo, hi = boots[125], boots[4874]
     p, lean = luck(b, a, rng)
     print("before: middle %.4g %s (best %.4g, worst %.4g, %d runs)" % (mb, unit, min(b), max(b), len(b)))
     print("after:  middle %.4g %s (best %.4g, worst %.4g, %d runs)" % (ma, unit, min(a), max(a), len(a)))
-    print("before / after = %.2fx, 95%% range %.2fx to %.2fx | luck alone separates them this well %.2f%% of the time" % (mb / max(ma, 1e-12), lo, hi, 100 * p))
+    print(("before / after = %.2fx, 95%% range %.2fx to %.2fx" % (mb / ma, lo, hi) if ratio else "before minus after = %.4g %s (there is a zero in it, so no \"times faster\")" % (mb - ma, unit))
+          + " | luck alone separates them this well %.2f%% of the time" % (100 * p))
     agree = (lean > 0) == (mb > ma)         # the middle run can say faster while most runs got slower
-    real = p < 0.01 and abs(mb - ma) > floor * mb and agree
+    real = p < 0.01 and abs(mb - ma) > floor * abs(mb) and agree
     word = ("FASTER" if ma < mb else "SLOWER") if real else "NO REAL DIFFERENCE"
     print("VERDICT: " + word + ("" if real else ". Take the change back out, or measure more runs."))
     if p < 0.01 and not agree:
@@ -108,9 +110,8 @@ def main():
         if outs["b"] != outs["a"]:
             sys.exit("STOPPED: the new way prints something DIFFERENT from the old way. It is not the same job, so its time does not count.")
         if errs["b"] != errs["a"] and not x.answer_only:
-            if min(len(errs["b"]), len(errs["a"])) <= (x.n + 1) / 2:        # the same few messages, more often on one side, is a difference, too
-                sys.exit("STOPPED: the answer is the same, but what the two write to the error stream, or how often, is not. Some programs report there. Look at both. If it does not matter, add --answer-only.")
-            print("NOTE: what they write to the error stream changes every run, so that part was not compared.")
+            sys.exit("STOPPED: the answer is the same, but what the two write to the error stream, or how often, is not. Some programs report there, "
+                     "and some only write the time of day. Look at both. If it does not matter, add --answer-only.")
         print("same answer both ways: yes" if printed else "same answer both ways: NOT CHECKED. Neither command prints anything, so compare what they write")
     judge(times["b"], times["a"], "s", x.floor, rng)
     return 0
