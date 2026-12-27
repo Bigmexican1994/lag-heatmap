@@ -58,13 +58,16 @@ def tell_apart(frames):
     urls, columns, out = collections.defaultdict(list), collections.defaultdict(set), {}
     # a script that a program made up itself has only a name, and two of them can have the same one
     which = lambda f: (f["url"], f.get("scriptId") if f["url"] and not re.match(r"[A-Za-z][\w+.-]*:", f["url"]) else "")
+    copies = collections.defaultdict(set)                   # the same file, loaded more than once: added up, and it says so
     for f in frames.values():
+        copies[f["functionName"], which(f), f["lineNumber"], f.get("columnNumber", 0)].add(f.get("scriptId"))
         if f["functionName"] != "(root)" and which(f) not in urls[file_of(f["url"])]:
             urls[file_of(f["url"])].append(which(f))
         columns[f["functionName"], which(f), f["lineNumber"]].add(f.get("columnNumber", 0))
     for nid, f in frames.items():
         name, same = file_of(f["url"]), urls[file_of(f["url"])]
-        out[nid] = (f["functionName"] or "(anonymous)", name + (" #%d" % (same.index(which(f)) + 1) if len(same) > 1 and which(f) in same else ""),
+        out[nid] = (f["functionName"] or "(anonymous)", name + (" #%d" % (same.index(which(f)) + 1) if len(same) > 1 and which(f) in same else "")
+                    + (", loaded %d times" % len(copies[f["functionName"], which(f), f["lineNumber"], f.get("columnNumber", 0)]) if f["url"] and len(copies[f["functionName"], which(f), f["lineNumber"], f.get("columnNumber", 0)]) > 1 else ""),
                     "line %d" % (f["lineNumber"] + 1) + (", column %d" % (f.get("columnNumber", 0) + 1) if len(columns[f["functionName"], which(f), f["lineNumber"]]) > 1 else ""))
     return out
 

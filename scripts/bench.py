@@ -63,7 +63,7 @@ def judge(b, a, unit, floor, rng):
     print(("before / after = %.2fx, 95%% range %.2fx to %.2fx" % (mb / ma, lo, hi) if ratio else "before minus after = %.4g %s (there is a zero in it, so no \"times faster\")" % (mb - ma, unit))
           + " | luck alone separates them this well %.2f%% of the time" % (100 * p))
     agree = (lean > 0) == (mb > ma)         # the middle run can say faster while most runs got slower
-    real = p < 0.01 and abs(mb - ma) > floor * abs(mb) and agree
+    real = p < 0.01 and abs(mb - ma) > floor * abs(mb) * (1 + 1e-9) and agree       # the last digits are only rounding
     word = ("FASTER" if ma < mb else "SLOWER") if real else "NO REAL DIFFERENCE"
     print("VERDICT: " + word + ("" if real else ". Take the change back out, or measure more runs."))
     if p < 0.01 and not agree:

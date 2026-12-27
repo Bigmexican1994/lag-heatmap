@@ -64,6 +64,9 @@ def shown(cmd, full):
     names, rest, value = [], 0, False                   # value: this word may belong to the option before it
     words = words[1:]
     for k, (w, at) in enumerate(words):
+        if w == "--":                                   # nothing after this is an option
+            rest += len(words) - k
+            break
         hidden = value or (w, at) not in sure or cmd[at:at + 1] in "\"'"
         value = w.startswith("-") and "=" not in w and w.lower() not in flags and not w.startswith("--no-")      # hidden or not, it may be an option itself
         if not w.startswith("-") and host != "git":
@@ -71,9 +74,6 @@ def shown(cmd, full):
         if hidden:
             rest += 1
             continue
-        if w == "--":                                   # nothing after this is an option
-            rest += len(words) - k
-            break
         m = re.match(r"--[A-Za-z][\w-]*(?==|$)", w) or (re.match(r"-[A-Za-z]+$", w) if w.lower() in WHOLE else re.match(r"-[A-Za-z]", w))
         if m:
             names.append(m.group(0))

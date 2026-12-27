@@ -193,7 +193,7 @@ def _script_in(host, args, depth=0):
 
 
 # steps that only get things ready. The script is the first thing that is run after them. Anything else ends the search
-READY = re.compile(r"(cd|chdir|pushd|set|setlocal|export|chcp|sl|set-location|push-location|set-executionpolicy|@?echo\s+off)(?![\w-])[^(`]*$|\$[\w:]+\s*=\s*(\"[^\"$(`]*\"|'[^']*'|[\w.]+|\$(true|false|null))$|\[console\]::\w+\s*=", re.I)
+READY = re.compile(r"(cd|chdir|pushd|set|setlocal|export|chcp|sl|set-location|push-location|set-executionpolicy|@?echo\s+off)(?![\w-])[^(`]*$|\$[\w:]+\s*=\s*(\"[^\"$(`]*\"|'[^']*'|[\d.]+|\$(true|false|null))$|\[console\]::\w+\s*=", re.I)
 ESCAPE = {"cmd": "^", "powershell": "`", "bash": "\\"}
 
 
@@ -218,13 +218,17 @@ def _command(text, depth, shell):
         quote = ("" if ch == quote else quote) if quote else ch if ch in "\"'" else ""
         pieces[-1][0] += ch
     for piece, called in pieces:                                        # called: PowerShell's & "one path", never a whole command
-        words = _words(piece, True)
+        words, title = _words(piece, True), False
         while words and (words[0][0].lower() in ("", "@", "@call", "call", ".", "{", "(", "try", "exec", "source", "start", "env", "nohup") or re.fullmatch(r"\w+=[^\s$`(]*", words[0][0])
                          or words[0][0].lower() in START or words[0][0].lower() in START_VALUE):
             first = words.pop(0)[0].lower()
             called = called or first == "."
-            if words and (first in START_VALUE or first == "start" and shell == "cmd" and piece[words[0][1]] == '"'):       # start "title" program
+            title = title or first == "start" and shell == "cmd"
+            if words and first in START_VALUE:
                 words.pop(0)
+            if words and title and piece[words[0][1]] == '"':           # start /min "title" program: the first word in quotes is the title of the window
+                words.pop(0)
+                title = False
         if not words:
             continue
         if shell == "powershell" and not called and piece[words[0][1]] in "\"'":                   # a text in quotes is only printed, unless & or . stands before it
@@ -342,7 +346,9 @@ def watch(seconds, every, look):
     for k, v in prev.items():
         mem[label[k]] += v[3]
     top = {}
-    for (lab, (pid, _born)), c in by_pid.items():
+    for (lab, (pid, born)), c in by_pid.items():
+        if (pid, born) not in prev:                                     # it has ended, and another program may have its id by now
+            pid = 0
         if c / dur > top.get(lab, (0, 0))[1]:
             top[lab] = (pid, c / dur)
     return {"seconds": dur, "looks": n, "cols": cols, "cores": {k: sum(r.values()) / dur for k, r in rows.items()},
@@ -459,8 +465,8 @@ def main():
                      "none that I know by name, and nothing is full screen"))
     print("\n%-40s %7s %7s %8s %9s %9s  %s" % ("RANKED BY CHIP TIME", "cores", "peak", "GB", "starts/min", "MB/s i/o", "busiest one (id, cores)"))
     for k in sorted(d["cores"], key=lambda k: -d["cores"][k])[:a.top]:
-        print("%-40s %7.2f %7.2f %8.2f %9.0f %9.1f   %d  %.2f" % ((k[:40], d["cores"][k], max(d["rows"][k] or [0]), d["mem"].get(k, 0) / 2**30, 60 * d["starts"].get(k, 0) / d["seconds"],
-                                                                 d["io"].get(k, 0) / 2**20 / d["seconds"]) + tuple(d["top_pid"].get(k, (0, 0)))))
+        print("%-40s %7.2f %7.2f %8.2f %9.0f %9.1f   %s  %.2f" % ((k[:40], d["cores"][k], max(d["rows"][k] or [0]), d["mem"].get(k, 0) / 2**30, 60 * d["starts"].get(k, 0) / d["seconds"],
+                                                                 d["io"].get(k, 0) / 2**20 / d["seconds"]) + (d["top_pid"].get(k, (0, 0))[0] or "ended", d["top_pid"].get(k, (0, 0))[1])))
     print("\nRANKED BY MEMORY PROMISED: " + " | ".join("%s %.2f" % (k, v / 2**30) for k, v in sorted(d["mem"].items(), key=lambda x: -x[1])[:12]))
     print("STARTED MOST, a minute, at least (%.0f in all): " % (60 * sum(d["starts"].values()) / d["seconds"]) + (" | ".join("%s %.0f" % (k, 60 * v / d["seconds"]) for k, v in sorted(d["starts"].items(), key=lambda x: -x[1])[:10]) or "nothing"))
     if before:

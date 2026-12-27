@@ -125,6 +125,11 @@ with tempfile.TemporaryDirectory() as T:
     check("flame: the total of a line is that of its whole function", re.search(r"10\.0% +100\.0% +line 7 of outer", out) is not None and "the function around it" in out, out)
     check("flame: two scripts made up under one name are not added up", re.search(r"where\n +40\.0% +40\.0% +line 3 of slow", out) is not None and "#2" in out, out)
 
+    json.dump({"nodes": [dict(fn(1, "(root)", [3, 4, 5])), call(3, "run", "file:///a/i.js", "2", [], 1), call(4, "run", "file:///a/i.js", "3", [], 1), call(5, "slow", "file:///a/s.js", "4", [], 3)],
+               "samples": [3, 4, 5], "timeDeltas": [25, 25, 50]}, open(p("w.cpuprofile"), "w"))
+    code, out = run("flame.py", "cpuprofile", p("w.cpuprofile"), "--out", T, "--name", "w")
+    check("flame: one file that was loaded twice is added up, and it says so", re.search(r"50\.0% +50\.0% +line 1 of run \(i\.js, loaded 2 times", out) is not None, out)
+
     fn2 = {"id": 2, "callFrame": {"functionName": "slow", "url": "file:///a.js", "lineNumber": 9}}
     json.dump({"nodes": [dict(fn(1, "(root)", [2])), fn2], "samples": [2, 2], "timeDeltas": [5, 5]}, open(p("z.cpuprofile"), "w"))
     code, out = run("flame.py", "cpuprofile", p("z.cpuprofile"), "--out", T, "--name", "z")
@@ -193,6 +198,10 @@ with tempfile.TemporaryDirectory() as T:
     check("bench: and with your word it goes on", code == 0 and "same answer both ways: yes" in out, out)
     for f, t in (("ones.txt", "1 " * 9), ("zeros.txt", "0 " * 9)):
         open(p(f), "w").write(t)
+    for f, t in (("s1.txt", "1.0 " * 15), ("s2.txt", "0.97 " * 15), ("ms1.txt", "1000 " * 15), ("ms2.txt", "970 " * 15)):
+        open(p(f), "w").write(t)
+    said = [re.search(r"VERDICT: ([A-Z ]+)", run("bench.py", "--numbers", p(b), p(a))[1]).group(1) for b, a in (("s1.txt", "s2.txt"), ("ms1.txt", "ms2.txt"))]
+    check("bench: exactly 3% is not over 3%, in seconds and in milliseconds", said == ["NO REAL DIFFERENCE"] * 2, str(said))
     for b, a, word in (("ones.txt", "zeros.txt", "FASTER"), ("zeros.txt", "ones.txt", "SLOWER"), ("zeros.txt", "zeros.txt", "NO REAL DIFFERENCE")):
         code, out = run("bench.py", "--numbers", p(b), p(a), "--unit", "cores")
         check("bench: %s to %s is %s, and never so many times as fast" % (b[:-4], a[:-4], word), code == 0 and "VERDICT: " + word in out and "x, 95" not in out, out)
@@ -245,6 +254,8 @@ with tempfile.TemporaryDirectory() as T:
                   ("powershell.exe", 'powershell -c "Get-Date # today; SECRET1.ps1"', "powershell"), ("cmd.exe", "cmd /c rem today & SECRET1.js", "cmd"), ("powershell.exe", r"powershell -c $x = 1; Set-Location C:\x; .\jobs\z.ps1", r"jobs\z.ps1"),
                   ("powershell.exe", "powershell -c \"'SECRET1.ps1'\"", "powershell"), ("powershell.exe", r"powershell -c $x = .\a\first.ps1; .\SECRET1.ps1", "powershell"), ("bash.exe", "bash -c 'x=$(./a/first.sh) ; ./SECRET1.sh'", "bash"),
                   ("powershell.exe", r"powershell -c $ErrorActionPreference = 'Stop'; & 'C:\my jobs\z.ps1'", r"my jobs\z.ps1"),
+                  ("cmd.exe", r'cmd /c start /min "SECRET1.py" C:\a\new.py', r"a\new.py"), ("cmd.exe", r'cmd /c start /wait /d C:\x "SECRET1.py" C:\a\new.py', r"a\new.py"),
+                  ("powershell.exe", r"powershell -c $x = first.ps1; .\SECRET1.ps1", "powershell"),
                   ("cmd.exe", "cmd /c python -m unittest SECRET1", "python -m unittest"), ("powershell.exe", "powershell -c \"'SECRET1 notes.ps1'\"", "powershell")]
         got = [heatmap.label_of(n, c) for n, c, _ in shells]
         check("heatmap: every shell is read by its own rules", got == [w for _, _, w in shells], str(got))
@@ -257,7 +268,7 @@ with tempfile.TemporaryDirectory() as T:
         like = ['curl --data "--SECRET1"', "curl --data '--SECRET1'", "curl --data --SECRET1", "curl -sd --SECRET1", 'git commit -m "-SECRET1"', 'x "--SECRET1"', "x -- --SECRET1", "python t.py -u --SECRET1"]
         said = [starts.shown(c, False) for c in like]
         check("starts: a value that looks like an option is not shown", "SECRET1" not in "".join(said) and said[0].startswith("--data"), str(said))
-        said = " ".join(starts.shown(c, False) for c in ('curl "--data" --secret1', "curl '--data' --secret1", "tool --odd --data --secret1", "tool -q --data --secret1", 'python "t.py" -u --secret1', "python 't.py' -u --secret1"))
+        said = " ".join(starts.shown(c, False) for c in ('curl "--data" --secret1', "curl '--data' --secret1", "tool --odd --data --secret1", "tool -q --data --secret1", 'python "t.py" -u --secret1', "python 't.py' -u --secret1", 'python "t.py" --verbose -- report --secret1'))
         check("starts: what follows a quoted or an unknown option is never shown", "secret1" not in said, said)
         said = [starts.shown(c, False) for c in ("git --no-pager log --oneline --stat", "node --max-old-space-size=4096 --inspect app.js", "powershell -NoProfile -ExecutionPolicy Bypass -File x.ps1")]
         check("starts: real options still show", [x.split("  (")[0] for x in said] == ["--no-pager --oneline --stat", "--max-old-space-size --inspect", "-NoProfile -ExecutionPolicy -File"], str(said))
@@ -292,6 +303,16 @@ with tempfile.TemporaryDirectory() as T:
                 k.kill()
         code, out = run("heatmap.py", "--seconds", "8", "--out", T, "--name", "h2", "--compare", "last")
         check("heatmap: --compare last shows what shrank", "SINCE " in out and re.search(r"planted_busy\.py -", out) is not None, out)
+        # Windows hands old ids to new programs: whoever ended may not send you to the program that has its id now.
+        real, looks, born = (heatmap.snapshot, heatmap.command_line), [0], int((time.time() + heatmap.EPOCH) * 1e7)
+        def pretend():
+            looks[0] += 1
+            first = looks[0] <= 6
+            return {(1, 1): ("explorer.exe", 0, 0.0, 1, 0), (42, 5 if first else born): ("python.exe", 1, 0.05 * (looks[0] if first else looks[0] - 6), 1, 0)}
+        heatmap.snapshot, heatmap.command_line = pretend, lambda pid: r"python C:\a\old.py" if looks[0] <= 6 else r"python C:\a\new.py"
+        top = heatmap.watch(1, 1, 0.1)["top_pid"]
+        heatmap.snapshot, heatmap.command_line = real
+        check("heatmap: only a program that still runs keeps its id", top[r"a\new.py"][0] == 42 and top[r"a\old.py"][0] == 0, str(top))
         old = json.load(open(p("heatmap-h1.json"), encoding="utf-8"))
         json.dump(old, open(p("heatmap-h3.json"), "w", encoding="utf-8"))
         code, out = run("heatmap.py", "--seconds", "8", "--out", T, "--name", "h3", "--compare", p("heatmap-h3.json"))
