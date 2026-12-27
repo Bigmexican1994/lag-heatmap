@@ -8,7 +8,8 @@ The two are run turn by turn in a shuffled order, so a busy moment on the PC hit
 first run of each is thrown away (cold disk). Then:
   speedup     median before / median after, with a 95% range (bootstrap, 5,000 resamples)
   luck        how often dealing the labels out at random would separate the two this well
-              (permutation test on ranks. Every way to deal them is counted, none is guessed)
+              (permutation test on ranks. Every way to deal them is counted, none is guessed. Only with
+              more than about 120 readings a side a bell curve does it, held a little to the strict side)
 VERDICT is FASTER or SLOWER only when luck is under 1 in 100, the gap is over --floor (3%), and the
 middle run and the ranks point the same way. Anything else is NO REAL DIFFERENCE, and the change
 should come back out.
@@ -37,12 +38,16 @@ def once(cmd):
     return time.perf_counter() - t, r.returncode, hashlib.sha256(r.stdout).hexdigest(), len(r.stdout), hashlib.sha256(r.stderr).hexdigest()
 
 
+COUNT = 2e10                            # how much work it may be to count them all: about two seconds
+
+
 def luck(b, a):
     """Permutation test on ranks: put all readings in order, then ask how often dealing the labels out
     at random would separate the two groups this well. Ranks, so one freak slow run cannot decide it.
     Returns (that chance, lean). lean over 0 = the new way tends to be the faster one.
-    Counted exactly, so the order of the readings does not matter. Only two big files with about a hundred different
-    readings each, or more, are too much for that. Then the bell curve does it, which is as good with that many."""
+    Counted exactly, so the order of the readings does not matter. Only two big files, with more than about 120 different
+    readings each, are too much for that. Then the bell curve does it. It is smooth and the real thing goes in steps, so it
+    gets half of the widest step taken off. That makes it strict: with few different readings it says "luck" too often, not too rarely."""
     both, twice = sorted(b + a), {}
     for i, v in enumerate(both):                            # twice the rank, so that ties that share one stay whole numbers
         twice.setdefault(v, [i, i])[1] = i
@@ -56,10 +61,11 @@ def luck(b, a):
         return 1.0, 0.0                                     # all readings are the same
     small = [(x - r[0]) // step for x in r]
     size, top = math.comb(total, k).bit_length() // 8 + 1, sum(small[-k:])
-    if total * k * top * size > 4e9:
+    if total * k * top * size > COUNT:
         ties = sum((hi - lo + 1) ** 3 - (hi - lo + 1) for lo, hi in twice.values())
         spread = n * (total - n) / 3.0 * (total + 1 - ties / (total * (total - 1.0)))
-        return math.erfc(max(0, abs(lean) - step / 2.0) / math.sqrt(2 * spread)), lean / 2.0
+        ranks = sorted(set(r))
+        return math.erfc(max(0, abs(lean) - max(y - x for x, y in zip(ranks, ranks[1:])) / 2.0) / math.sqrt(2 * spread)), lean / 2.0
     ways = [1] + [0] * k                                    # one long number per group size: its digits say how many ways lead to each sum
     for x in small:
         for j in range(k, 0, -1):

@@ -2,8 +2,9 @@
 
     python starts.py [--seconds 60] [--who TEXT] [--full]
 
-Looks about 60 times a second and lists every new program with the chain of who started whom. Windows
-hands old ids to new programs, so a parent only counts if it is older than its child. Reads only.
+Looks about 60 times a second and lists the programs that started more than once, with the chain of who
+started whom. Those that started once are named in one line at the end, and --who shows any of them in full.
+Windows hands old ids to new programs, so a parent only counts if it is older than its child. Reads only.
 
 Command lines carry passwords, so only the option names are shown (--token, never what follows it).
 --full shows the rest with known kinds of secrets hidden. That hiding is a net with holes: never paste
@@ -134,6 +135,13 @@ def main():
         cmd = known[rs[-1][0]][3]
         if cmd:
             print("%28s%s" % ("", cmd))
+    if not want:
+        once = collections.Counter(lab for (lab, _), rs in groups.items() if len(rs) < 2 and lab != "conhost")
+        tags = sum(len(rs) for (lab, _), rs in groups.items() if lab == "conhost")
+        if once:
+            print("\nstarted once: " + ", ".join(k + (" (by %d different ones)" % n if n > 1 else "") for k, n in sorted(once.items())) + "\nTo see who started one of them:  --who NAME")
+        if tags:
+            print("\nleft out: conhost, %d time%s. It only comes along with the others" % (tags, "s" * (tags > 1)))
 
 
 if __name__ == "__main__":

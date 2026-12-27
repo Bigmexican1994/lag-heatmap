@@ -77,14 +77,14 @@ def read_cpuprofile(path):
     p = json.load(open(path, encoding="utf-8"))
     nodes = {n["id"]: n for n in p["nodes"]}
     parent = {c: n["id"] for n in p["nodes"] for c in n.get("children", [])}
-    spent = collections.Counter()
+    spent, seen = collections.Counter(), collections.Counter(p.get("samples", []))
     for sid, dt in zip(p.get("samples", []), p.get("timeDeltas", [])):
         spent[sid] += max(dt, 0)
     out, known = collections.Counter(), tell_apart({k: n["callFrame"] for k, n in nodes.items()})
     for nid, us in spent.items():
         stack, ticks = [], [t for t in nodes.get(nid, {}).get("positionTicks", []) if t["ticks"] > 0]
-        every = float(sum(t["ticks"] for t in ticks))
-        ticks = [t for t in ticks if t["line"] > 0]             # line 0 means that nobody knows which line it was
+        every = float(max(sum(t["ticks"] for t in ticks), seen[nid]))        # Node leaves out the looks where it did not know the line
+        ticks = [t for t in ticks if t["line"] > 0]             # line 0 means that nobody knows which line it was, too
         name, where, begins = known.get(nid, ("", "", ""))
         name += " (starts at %s)" % begins if "column" in begins else ""
         while nid in nodes:

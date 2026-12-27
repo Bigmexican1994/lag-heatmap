@@ -21,6 +21,7 @@ import ctypes
 import html
 import json
 import math
+import operator
 import os
 import re
 import struct
@@ -132,8 +133,8 @@ START_VALUE = {"/d", "/node", "/affinity", "/machine"}
 
 def _named(w):
     """folder\\file if this word is a script by its ending, or nothing."""
-    if not re.fullmatch(r"[^\"|<>*?;,=]+" + EXT, w, re.I):          # ; , and = separate words for cmd, so it can be two things
-        return ""
+    if not re.fullmatch(r"[^\"|<>*?;,=]+" + EXT, w, re.I) or re.search(EXT + r"\s", w, re.I):       # ; , and = separate words for cmd, so it can be two things.
+        return ""                                                   # and "x.cmd my notes.py" is a script and its words, not one name
     p = w.replace("/", "\\")
     folder = os.path.basename(os.path.dirname(p))
     return (folder + "\\" if folder and not folder.endswith(":") else "") + os.path.basename(p)
@@ -144,6 +145,9 @@ VALUE = {"python": {"-W", "-X"}, "node": {"-r", "--require", "--import", "--load
          "bash": {"-O", "-o", "--rcfile", "--init-file"},
          "powershell": {"-executionpolicy", "-ep", "-ex", "-exec", "-windowstyle", "-w", "-version", "-v", "-inputformat", "-outputformat", "-psconsolefile",
                         "-configurationname", "-workingdirectory", "-wd", "-settingsfile", "-custompipename"}}
+
+
+FILE = ("-file", "-f", "-fi", "-fil")           # PowerShell's option for "run this script file"
 
 
 # options that stand alone. After any other one the next word may be its value, so then no name is shown at all
@@ -172,7 +176,7 @@ def _script_in(host, args, depth=0, single=False):
                     line = line[1:last] + line[last + 1:]               # cmd's own rule: the first and the last quote go, unless they hold one path
                 return _command(line, depth, host)
         elif host == "powershell":
-            if low in ("-file", "-f", "-fi", "-fil"):
+            if low in FILE:
                 return _named(words[i + 1][0]) if rest else ""
             if low == "-c" or "-command".startswith(low) and len(low) > 2:
                 return _command(" ".join(w for w, _ in words[i + 1:]), depth, host)      # PowerShell puts its words together first, and then reads them
@@ -220,11 +224,13 @@ def _command(text, depth, shell):
         if not quote and ch in ("&|\n" if shell == "cmd" else "&|;\n"):
             pieces.append(["", ch == "&"])
             continue
-        quote = ("" if ch == quote else quote) if quote else ch if ch in "\"'" else ""
+        quote = ("" if ch == quote else quote) if quote else ch if ch == '"' or ch == "'" and shell != "cmd" else ""       # for cmd ' is a letter like any other
         pieces[-1][0] += ch
+    if quote:                                                           # a quote that never ends: nobody knows where the name stops
+        return ""
     for piece, called in pieces:                                        # called: PowerShell's & "one path", never a whole command
         piece = re.sub(r"^[\s(@]*\(", "", piece)                         # (echo.text & more): what stands in brackets is a command like any other
-        words, title = _words(piece, True), False
+        words, title = _words(piece, shell != "cmd"), False
         while words and (words[0][0].lower() in ("", "@", "@call", "call", ".", "{", "(", "try", "exec", "source", "start", "env", "nohup") or re.fullmatch(r"\w+=[^\s$`(]*", words[0][0])
                          or words[0][0].lower() in START or words[0][0].lower() in START_VALUE):
             first = words.pop(0)[0].lower()
@@ -307,6 +313,7 @@ def spread(row, work, a, b, every, cols):
 def watch(seconds, every, look):
     """Looks every `look` seconds (most helper programs live under one second) and adds up per `every`."""
     label, line, rows, starts = {}, {}, collections.defaultdict(collections.Counter), collections.Counter()
+    fresh = set()                                   # programs that were counted and have not handed their start on yet
     io, by_pid, look_cost = collections.Counter(), collections.Counter(), []
 
     def tag(k, v, snap, ids):
@@ -331,11 +338,18 @@ def watch(seconds, every, look):
             return False
         flat = lambda s: re.sub(r"[\s\"'()]+", " ", s).strip()
         own, told = (flat(line[x][w[1][1]:]) for x, w in zip((boss, k), cut))
-        first = [w[0].lower() for w in cut[0][1:]]
         if name not in ("cmd.exe", "powershell.exe", "pwsh.exe", "bash.exe", "sh.exe"):
             return told == own and flat(cut[0][0][0]).lower() != flat(cut[1][0][0]).lower()
-        if name in ("bash.exe", "sh.exe") and not any(re.fullmatch(r"-[a-z]*c[a-z]*", w) for w in first) or name in ("powershell.exe", "pwsh.exe") and {"-file", "-f", "-fi", "-fil"} & set(first):
-            return False                                # it runs a script file itself, so this one was started by that script
+        host, i = "cmd" if name == "cmd.exe" else "bash" if name in ("bash.exe", "sh.exe") else "powershell", 1
+        while host != "cmd":                            # only its own options count. After them comes the command, and that has options of its own
+            if i >= len(cut[0]):
+                return False
+            w = cut[0][i][0] if host == "bash" else cut[0][i][0].lower()
+            if re.fullmatch(r"-[a-z]*c[a-z]*", w) if host == "bash" else not w.startswith("-") or w == "-c" or "-command".startswith(w) and len(w) > 2:
+                break
+            if w in FILE or not w.startswith("-"):
+                return False                            # it runs a script file itself, so this one was started by that script
+            i += 2 if w in VALUE[host] else 1
         return told in own or bool(re.search(r"[%$!]", own))          # %MODE% reads different by the time it is handed on
     prev = snapshot()
     ids = {k[0]: k for k in prev}
@@ -354,13 +368,16 @@ def watch(seconds, every, look):
         ids = {k[0]: k for k in cur}
         for k, v in cur.items():
             tag(k, v, cur, ids)                         # all the names first: Windows lists a child before its parent, too
-        for k, v in cur.items():
+        for k, v in sorted(cur.items(), key=lambda x: x[0][1]):          # the oldest first, so whoever started one comes before it
             base = prev.get(k)
             lab = tag(k, v, cur, ids)
             boss = ids.get(v[1])
-            again = boss and boss != k and boss[1] <= k[1] and label[boss] == lab and passed_on(boss, k, cur[boss][0].lower())
-            if base is None and k[1] / 1e7 - EPOCH > t0 - 1 and v[0].lower() != "conhost.exe" and not again:      # the console helper only tags along
-                starts[lab] += 1
+            if base is None and k[1] / 1e7 - EPOCH > t0 - 1 and v[0].lower() != "conhost.exe":      # the console helper only tags along
+                if boss in fresh and boss[1] <= k[1] and label[boss] == lab and passed_on(boss, k, cur[boss][0].lower()):
+                    fresh.discard(boss)                     # counted already. The next one that it starts is a new start
+                else:
+                    starts[lab] += 1
+                fresh.add(k)
             d = v[2] - (base[2] if base else 0.0)
             if d > 0:
                 spread(rows[lab], d, last if base else min(max(last, k[1] / 1e7 - EPOCH - t0), now - t0), now - t0, every, cols)
@@ -409,6 +426,7 @@ def page(d, m, top, title):
     order = sorted(d["cores"], key=lambda k: -d["cores"][k])[:top]
     n, every = d["cols"], d.get("every") or d["seconds"] / d["cols"]
     edge = lambda c: d["seconds"] if c >= n else c * every
+    wide = [max(edge(c + 1) - edge(c), 1e-9) for c in range(n)]
     merge = max(1, -(-n // 90))                               # never more than about 90 columns
     cols = -(-n // merge)
     L, W, H = 250, max(6, min(16, 860 // cols)), 20
@@ -419,7 +437,7 @@ def page(d, m, top, title):
         s.append('<text class="lab" x="%d" y="%d" text-anchor="end">%s</text>' % (L - 10, y + 14, html.escape(lab if len(lab) < 36 else lab[:33] + "...")))
         for c in range(cols):
             part = d["rows"][lab][c * merge:(c + 1) * merge]
-            v = sum(part) / len(part)
+            v = sum(map(operator.mul, part, wide[c * merge:])) / sum(wide[c * merge:(c + 1) * merge])        # the last one can be shorter, so it counts for less
             b = sum(v >= e for e in EDGES)
             s.append('<rect class="c%d" x="%d" y="%d" width="%d" height="%d" rx="2"><title>%s\n%.4g to %.4g s: %.2f cores</title></rect>' % (
                 b, L + c * W, y, W - 2, H - 2, html.escape(lab), edge(c * merge), edge((c + 1) * merge), v))

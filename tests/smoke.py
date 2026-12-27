@@ -110,6 +110,10 @@ with tempfile.TemporaryDirectory() as T:
     some = {"id": 2, "callFrame": {"functionName": "some", "url": "app.js", "lineNumber": 0}, "positionTicks": [{"line": 0, "ticks": 9}, {"line": 7, "ticks": 1}]}
     json.dump({"nodes": [dict(fn(1, "(root)", [2])), some], "samples": [2] * 10, "timeDeltas": [100] * 10}, open(p("z.cpuprofile"), "w"))
     code, out = run("flame.py", "cpuprofile", p("z.cpuprofile"), "--out", T, "--name", "z")
+    del some["positionTicks"][0]                        # and mostly Node says nothing about them at all
+    json.dump({"nodes": [dict(fn(1, "(root)", [2])), some], "samples": [2] * 10, "timeDeltas": [100] * 10}, open(p("z2.cpuprofile"), "w"))
+    code, two = run("flame.py", "cpuprofile", p("z2.cpuprofile"), "--out", T, "--name", "z2")
+    check("flame: the same when Node leaves out the looks without a line", re.search(r"^ +90\.0% .*some \(app\.js, starts at line 1\)$", two, re.M) is not None and re.search(r"^ +10\.0% .*app\.js:7\)$", two, re.M) is not None, two)
     check("flame: a line that has one tick in ten gets a tenth of the time", re.search(r"^ +90\.0% .*some \(app\.js, starts at line 1\)$", out, re.M) is not None and re.search(r"^ +10\.0% .*app\.js:7\)$", out, re.M) is not None, out)
 
     # The last part of a web address can be the secret itself (/reset/<token>), so only a real script or page name is copied.
@@ -230,9 +234,21 @@ with tempfile.TemporaryDirectory() as T:
     check("bench: the luck number is exact, whatever the order", all(abs(bench.luck(b, a)[0] - deal(b, a)) < 1e-12 for b, a in pairs), str([(bench.luck(b, a)[0], deal(b, a)) for b, a in pairs]))
     two = bench.luck([2.0] * 32 + [1.0] * 28, [2.0] * 18 + [1.0] * 42)[0]
     check("bench: sixty a side with only two values: 1.57% by hand, too", abs(two - 0.0156856) < 1e-6, str(two))
-    big = [[random.Random(s).gauss(m, 5) for _ in range(76)] for s, m in ((1, 100), (2, 102))]
-    exact, k = bench.luck(big[0][:38], big[1][:38])[0], bench.luck(*big)[0]
-    check("bench: with hundreds of readings it goes on, just as strict", 0 < k < exact < 1, str((exact, k)))
+    pair3 = [3.0] * 1 + [2.0] * 39 + [1.0] * 40, [2.0] * 24 + [1.0] * 56
+    check("bench: eighty a side with three values: 1.17%, counted", abs(bench.luck(*pair3)[0] - 0.0116984) < 1e-6, str(bench.luck(*pair3)[0]))
+    rng, off = random.Random(7), []
+    for n, kinds in [(60, 0), (60, 2), (60, 3), (70, 3), (60, 4), (60, 6)] * 6:         # the bell curve against the real count
+        draw = (lambda m: [rng.gauss(m, 5) for _ in range(n)]) if not kinds else (lambda m: [float(round(rng.gauss(m, 5) / 20.0 * kinds)) for _ in range(n)])
+        b, a, most = draw(100), draw(102), bench.COUNT
+        exact = bench.luck(b, a)[0]
+        bench.COUNT = 0
+        off.append((exact, bench.luck(b, a)[0]))
+        bench.COUNT = most
+    check("bench: with hundreds of readings the bell curve is never the more lenient one", len({e for e, _ in off}) > 25 and all(k >= e * 0.97 for e, k in off if 0.001 < e < 0.2), str(off))
+    many = [[rng.gauss(m, 5) for _ in range(400)] for m in (100, 103)]
+    t = time.time()
+    k = bench.luck(*many)[0]
+    check("bench: four hundred a side take no time", 0 < k < 1e-6 and time.time() - t < 2, str((k, time.time() - t)))
     for f, t in (("ties.txt", "2 " * 6 + "1 " * 4), ("ones10.txt", "1 " * 10), ("four100.txt", "100 " * 4), ("five50.txt", "50 " * 5)):
         open(p(f), "w").write(t)
     code, out = run("bench.py", "--numbers", p("ties.txt"), p("ones10.txt"))
@@ -406,6 +422,22 @@ with tempfile.TemporaryDirectory() as T:
         check("heatmap: git started by a PowerShell that a cmd started is still called git", sum(n for k, n in seen.items() if k.endswith("> git")) == 3, str(seen))
         check("heatmap: two quotes inside quotes are one that belongs to the text",
               heatmap.label_of("powershell.exe", 'powershell -Command "python -W ""ignore:see accounts.py"" C:/a/jobs/x.py"') == r"jobs\x.py", "")
+        private = ("cmd /c O'Brien\\lint.cmd --project Demo input.py", 'cmd /c "O\'Brien\\lint.cmd --project Demo input.py"', "cmd /c \"C:\\a\\lint.cmd --project Demo input.py", "powershell -Command O'Brien\\lint.cmd --project Demo input.py",
+                   "powershell -Command \"'C:\\a\\lint.cmd --project Demo input.py'\"", "bash -c \"'lint.sh --project Demo input.py'\"", "cmd /c it's & C:\\a\\x.cmd it's Demo input.py")
+        said = [heatmap.label_of(c.split()[0] + ".exe", c) for c in private]
+        check("heatmap: an apostrophe in a path does not let the words behind it into the name", said[:2] == ["O'Brien\\lint.cmd"] * 2 and not any("Demo" in x or "input" in x for x in said), str(said))
+        seen = world([(50, 0, "powershell.exe", 1), (51, 5, "python.exe", 50)], {50: r"powershell -NoProfile -Command python C:\a\old.py -f data.csv", 51: r"python C:\a\old.py -f data.csv"})
+        check("heatmap: an option of the script is not an option of PowerShell", seen == {r"a\old.py": 1}, str(seen))
+        seen = world([(50, 0, "bash.exe", 1), (51, 5, "bash.exe", 50)], {50: r"bash C:/a/old.sh C:/a/old.sh -c", 51: r"bash C:/a/old.sh -c"})
+        check("heatmap: nor one of bash", seen == {r"a\old.sh": 2}, str(seen))
+        two = r"cmd /c python C:\a\old.py & python C:\a\old.py"
+        seen = world([(50, 0, "cmd.exe", 1), (51, 5, "python.exe", 50), (52, 9, "python.exe", 50)], {50: two, 51: r"python C:\a\old.py", 52: r"python C:\a\old.py"})
+        check("heatmap: twice through one command window is two starts", seen == {r"a\old.py": 2}, str(seen))
+        seen = world([(53, 12, "python.exe", 52), (52, 9, "python.exe", 50), (51, 7, "python.exe", 54), (54, 5, "python.exe", 50), (50, 0, "cmd.exe", 1)],
+                     {50: two, 54: r"C:\v\python.exe C:\a\old.py", 51: r"C:\py\python.exe C:\a\old.py", 52: r"C:\v\python.exe C:\a\old.py", 53: r"C:\py\python.exe C:\a\old.py"})
+        check("heatmap: the same with a virtual environment, and listed backwards", seen == {r"a\old.py": 2}, str(seen))
+        last = heatmap.page({"cores": {"x": 1.0}, "cols": 92, "every": 1.0, "rows": {"x": [0] * 90 + [1, 0]}, "seconds": 91.1, "procs": 1, "mem": {}, "starts": {}}, heatmap.machine(), 5, "t")
+        check("heatmap: the short column at the end counts for as long as it lasted", "90 to 91.1 s: 0.91 cores" in last, "")
         five = {"cores": {"x": 1.0}, "cols": 3, "every": 2.0, "rows": {"x": [1, 1, 1]}, "seconds": 5.0, "procs": 1, "mem": {}, "starts": {}}
         five = heatmap.page(five, heatmap.machine(), 5, "t")
         check("heatmap: five seconds in steps of two are 0 to 2, 2 to 4 and 4 to 5", all(x in five for x in ("0 to 2 s", "2 to 4 s", "4 to 5 s")), "")
@@ -422,6 +454,17 @@ with tempfile.TemporaryDirectory() as T:
             starts.main()
         heatmap.snapshot, heatmap.command_line, sys.argv, _ = real_
         check("starts: --who cmd.exe leaves out a Python with the same label", [float(x) <= 300 for x in re.findall(r"^ *(\d+) .*old\.py", said.getvalue(), re.M)] == [True] and "-u" not in said.getvalue(), said.getvalue())
+        turn[0], real_ = 0, (heatmap.snapshot, heatmap.command_line, sys.argv, time.sleep)
+        def pretend():
+            turn[0] += 1
+            new = [((51, born + 5), ("alone.exe", 1, 0.0, 1, 0)), ((52, born + 6), ("conhost.exe", 51, 0.0, 1, 0)), ((53, born + 7), ("twice.exe", 1, 0.0, 1, 0)), ((54, born + 8), ("twice.exe", 1, 0.0, 1, 0))]
+            return dict([((1, 1), ("explorer.exe", 0, 0.0, 1, 0))] + new * (turn[0] > 1))
+        heatmap.snapshot, heatmap.command_line = pretend, lambda pid: ""
+        sys.argv, said = ["starts.py", "--seconds", "0.2"], io.StringIO()
+        with contextlib.redirect_stdout(said):
+            starts.main()
+        heatmap.snapshot, heatmap.command_line, sys.argv, _ = real_
+        check("starts: a program that started once is named, too", "started once: alone\n" in said.getvalue() and "conhost, 1 time." in said.getvalue() and re.search(r"twice +< +explorer", said.getvalue()) is not None, said.getvalue())
         half = heatmap.page({"cores": {"x": 1.0}, "cols": 4, "rows": {"x": [1, 1, 1, 1]}, "seconds": 2.0, "procs": 1, "mem": {}, "starts": {}}, heatmap.machine(), 5, "t")
         check("heatmap: half a second is not shown as 0", "0.5 to 1 s" in half and "0 to 0 s" not in half, "")
         old = json.load(open(p("heatmap-h1.json"), encoding="utf-8"))
