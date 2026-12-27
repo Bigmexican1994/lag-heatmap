@@ -81,6 +81,11 @@ def read_cpuprofile(path):
     try:
         p = json.load(open(path, encoding="utf-8"))
         nodes = {n["id"]: n for n in p["nodes"]}
+        kids = [c for n in p["nodes"] for c in n.get("children", [])]
+        whole = all(isinstance(n["callFrame"][k], t) for n in p["nodes"] for k, t in (("functionName", str), ("url", str), ("lineNumber", int)))
+        # every function has one caller, nobody is his own, and every look belongs to a function that is in the file
+        if not whole or len(set(kids)) < len(kids) or not set(kids) | set(p.get("samples", [])) <= set(nodes) or len(set(nodes) - set(kids)) != 1:
+            raise ValueError("damaged")
     except (OSError, ValueError, TypeError, KeyError):
         sys.exit("I cannot read %s as a profile. It has to be a .cpuprofile file from Node or Chrome." % os.path.basename(path or "nothing"))
     parent = {c: n["id"] for n in p["nodes"] for c in n.get("children", [])}
@@ -157,6 +162,8 @@ def main():
     a = ap.parse_args(argv)
     if a.seconds < 1 or not 1 <= a.rate <= 1000:
         ap.error("--seconds has to be 1 or more, and --rate 1 to 1000")
+    if a.mode == "pid" and not (a.what or "").isdigit():
+        ap.error("which program? Give its number:  flame.py pid 1234")
     os.makedirs(a.out, exist_ok=True)
     if a.mode in ("pid", "run"):
         if a.mode == "run" and not (cmd and (cmd[0].startswith("-") or os.path.isfile(cmd[0]))):
@@ -169,10 +176,10 @@ def main():
         r = subprocess.run(args + (["--pid", a.what] if a.mode == "pid" else ["--", sys.executable] + cmd), capture_output=True, text=True)
         if r.returncode or not os.path.exists(raw):
             early = "Failed to get process executable name" in (r.stderr or "")
-            told = r.stderr or r.stdout
-            for w in sorted(cmd if cmd and cmd[0].startswith("-") else cmd[1:], key=len, reverse=True):      # what the script was given can be private
-                told = re.sub(r"(?<!\w)" + re.escape(w) + r"(?!\w)", "[hidden]", told) if w else told
-            sys.exit("py-spy could not read it: " + told[-500:] + ("\nNow and then it looks before the program is ready, or after it ended. Look whether it still runs, then try again." if early else ""))
+            told = (r.stderr or r.stdout)[-500:]
+            if a.mode == "run":                     # it can repeat what the script was given, and that can be private
+                told = "it stopped with code %s. Its own words are not shown here, because they can repeat what you gave the script. To read them, start the script yourself and use:  flame.py pid <its number>" % r.returncode
+            sys.exit("py-spy could not read it: " + told + ("\nNow and then it looks before the program is ready, or after it ended. Look whether it still runs, then try again." if early else ""))
         stacks, note = read_folded(raw), "Python, %d looks a second." % a.rate
         if sum(stacks.values()):
             os.replace(raw, done)

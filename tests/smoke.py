@@ -265,14 +265,14 @@ with tempfile.TemporaryDirectory() as T:
         said = "no error"
     except SystemExit as e:
         said = str(e)
-    check("flame: when the recorder fails, what the script was given is not repeated", "could not read it" in said and "[hidden]" in said and "Jane" not in said, said)
-    sys.argv = ["flame.py", "run", "--out", p("spy"), "--", "-cprint('Jane owes 500')", "ab"]
+    check("flame: when the recorder fails, what the script was given is not repeated", "could not read it" in said and "are not shown" in said and "Jane" not in said, said)
+    sys.argv = ["flame.py", "run", "--out", p("spy"), "--", "-cprint('Jane owes 500')", "ab", "--color=blue"]
     try:
         flame.main()
     except SystemExit as e:
         said = str(e)
     flame.spy, flame.subprocess.run, sys.argv = keep
-    check("flame: nor a short word, nor code that was typed in", "Jane" not in said and " ab" not in said and said.count("[hidden]") == 2, said)
+    check("flame: nor a short word, nor code that was typed in", "Jane" not in said and " ab" not in said and "blue" not in said and "are not shown" in said, said)
     frame = lambda i, name, url, kids=(): {"id": i, "callFrame": {"functionName": name, "url": url, "lineNumber": 3 if url else -1, "columnNumber": 0, "scriptId": "5" if url else "0"}, "children": list(kids)}
     nodes = [frame(1, "(root)", "", (2, 3, 4)), frame(2, "(program)", ""), frame(3, "f", "file:///C:/a/x.js"), frame(4, "(idle)", "")]
     json.dump({"nodes": nodes, "samples": [2, 3, 4], "timeDeltas": [9000, 1000, 50000]}, open(p("engine.cpuprofile"), "w"))
@@ -282,6 +282,12 @@ with tempfile.TemporaryDirectory() as T:
     code, out = run("flame.py", "cpuprofile", p("no_times.cpuprofile"), "--out", T, "--name", "no_times")
     check("flame: a profile without times counts its looks", code == 0 and "75.0%" in out, out)
     open(p("broken.cpuprofile"), "w").write("{")
+    for i, hurt in enumerate(([{"id": 1}], [dict(nodes[0], children=[2]), dict(nodes[1], children=[3]), dict(nodes[2], children=[2])], [nodes[0]], nodes[:3] + [dict(nodes[3], children=[1])])):
+        json.dump({"nodes": hurt, "samples": [2, 3, 3], "timeDeltas": [5, 5, 5]}, open(p("bad%d.cpuprofile" % i), "w"))
+    said = [run("flame.py", "cpuprofile", p("bad%d.cpuprofile" % i)) for i in range(4)]
+    check("flame: a damaged profile is no crash, no endless loop, and no half answer", all(c != 0 and "I cannot read" in o and "Traceback" not in o for c, o in said), str(said))
+    code, out = run("flame.py", "pid")
+    check("flame: pid without a number asks for it", code != 0 and "which program?" in out and "Traceback" not in out, out)
     said = [run("flame.py", *x) for x in (("cpuprofile", p("not_there.cpuprofile")), ("cpuprofile", p("broken.cpuprofile")), ("cpuprofile",), ("folded", p("not_there.txt")), ("folded",))]
     check("flame: a file that is missing or broken gets a plain answer, not a crash", all(c != 0 and "I cannot read" in o and "Traceback" not in o for c, o in said), str(said))
     two = bench.luck([1.0, 1.0], [0.0] * 35900 + [1.0 + i for i in range(98)])
@@ -444,6 +450,14 @@ with tempfile.TemporaryDirectory() as T:
                 return heatmap.watch(1, 1, 0.1)["starts"]
             finally:
                 heatmap.snapshot, heatmap.command_line = real
+        looks[0], born = 0, int((time.time() + heatmap.EPOCH) * 1e7)
+        def pretend():
+            looks[0] += 1
+            return dict([((1, 1), ("explorer.exe", 0, 0.0, 1, 0))] + [((50, born), ("cmd.exe", 1, 0.0, 1, 0))] * (3 < looks[0] < 6) + [((51, born + 5), ("python.exe", 50, 0.1, 1, 0))] * (looks[0] > 5))
+        heatmap.snapshot, heatmap.command_line = pretend, lambda pid: cmds.get(pid, "")
+        seen = heatmap.watch(1, 1, 0.1)["starts"]
+        heatmap.snapshot, heatmap.command_line = real
+        check("heatmap: the same when the window is gone before the script shows up", seen == {r"a\old.py": 1}, str(seen))
         seen = world([(51, 5, "python.exe", 50), (50, 0, "cmd.exe", 1)], {50: r"cmd /c python C:\a\old.py", 51: r"python C:\a\old.py"})
         check("heatmap: the same when Windows lists the child first", seen == {r"a\old.py": 1}, str(seen))
         seen = world([(50, 0, "pwsh.exe", 1), (51, 5, "powershell.exe", 50)], {50: r"pwsh -File C:\one\src\run.ps1", 51: r"powershell -File C:\two\src\run.ps1"})
@@ -532,6 +546,9 @@ with tempfile.TemporaryDirectory() as T:
         git = [(50, 0, "python.exe", 1), (51, 5, "git.exe", 50), (52, 7, "python.exe", 50), (53, 8, "git.exe", 52), (54, 9, "git-remote.exe", 51)]
         got = ask_starts(git, {50: r"python C:\a\sync.py", 51: "git status", 52: r"python C:\a\other.py", 53: "git status", 54: "git-remote x"}, "--who", r"a\sync.py > git")
         check("starts: and only that one, not the git of another script below it, nor a helper of git", "\n1 of them have" in got, got)
+        git = [(50, 0, "python.exe", 1), (51, 5, "git.exe", 50), (52, 7, "python.exe", 1), (53, 8, "git.exe", 52)]
+        got = ask_starts(git, {50: r"python C:\a\sync.py", 51: "git status", 52: r"python C:\a\async.py", 53: "git status"}, "--who", "sync.py > git")
+        check("starts: sync.py is not async.py", "\n1 of them have" in got, got)
         turn, keep, said = [0], (heatmap.snapshot, heatmap.command_line, sys.argv), io.StringIO()
         def pretend():
             turn[0] += 1

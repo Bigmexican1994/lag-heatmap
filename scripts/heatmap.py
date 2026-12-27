@@ -347,20 +347,20 @@ def passed_on(boss, kid, name):
 
 def watch(seconds, every, look):
     """Looks every `look` seconds (most helper programs live under one second) and adds up per `every`."""
-    label, line, rows, starts = {}, {}, collections.defaultdict(collections.Counter), collections.Counter()
+    label, line, called, rows, starts = {}, {}, {}, collections.defaultdict(collections.Counter), collections.Counter()
     fresh = set()                                   # programs that were counted and have not handed their start on yet
     io, by_pid, look_cost = collections.Counter(), collections.Counter(), []
 
     def tag(k, v, snap, ids):
         if k in label:
             return label[k]
-        low = v[0].lower()
+        low = called[k] = v[0].lower()
         line[k] = command_line(k[0]) if low in SCRIPT_HOSTS else ""
         lab = label_of(v[0], line[k])
         if low == "conhost.exe" or (low in HOSTS and lab.lower() == low[:-4]):
             pk = ids.get(v[1])                      # who started it. Ids get reused: the parent must be older
             if pk and pk != k and pk[1] <= k[1]:
-                up = tag(pk, snap[pk], snap, ids)
+                up = tag(pk, snap.get(pk), snap, ids)          # one that is gone already has its label
                 lab = up if low == "conhost.exe" else up.split(" > ")[0] + " > " + lab
         label[k] = lab
         return lab
@@ -379,7 +379,7 @@ def watch(seconds, every, look):
         cur = snapshot()
         look_cost.append(time.perf_counter() - c0)
         now = time.time()
-        ids = {k[0]: k for k in cur}
+        ids.update({k[0]: k for k in cur})              # one that just ended still is the one who started it
         for k, v in cur.items():
             tag(k, v, cur, ids)                         # all the names first: Windows lists a child before its parent, too
         for k, v in sorted(cur.items(), key=lambda x: x[0][1]):          # the oldest first, so whoever started one comes before it
@@ -387,7 +387,7 @@ def watch(seconds, every, look):
             lab = tag(k, v, cur, ids)
             boss = ids.get(v[1])
             if base is None and k[1] / 1e7 - EPOCH > t0 - 1 and v[0].lower() != "conhost.exe":      # the console helper only tags along
-                if boss in fresh and boss[1] <= k[1] and label[boss] == lab and passed_on(line[boss], line[k], cur[boss][0].lower()):
+                if boss in fresh and boss[1] <= k[1] and label[boss] == lab and passed_on(line[boss], line[k], called[boss]):
                     fresh.discard(boss)                     # counted already. The next one that it starts is a new start
                 else:
                     starts[lab] += 1

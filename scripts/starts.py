@@ -4,10 +4,12 @@
 
 Looks about 60 times a second and lists the programs that started more than once, with the chain of who
 started whom. Those that started one single time are named in one line at the end, and --who shows any of them in full.
+A script and the window that started it are one start: its life counts from the window's first moment.
 Windows hands old ids to new programs, so a parent only counts if it is older than its child. Reads only.
 
 Command lines carry passwords, so only words that start with a dash are shown (--token, never what follows it).
---full shows the rest with known kinds of secrets hidden. That hiding is a net with holes: never paste
+Those are option names, but now and then one is a value. So look before you share it.
+--full shows the first 170 characters with known kinds of secrets hidden. That hiding is a net with holes: never paste
 --full output anywhere public.
 """
 import argparse
@@ -94,7 +96,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--seconds", type=float, default=60)
     ap.add_argument("--who", default="", help="only show programs whose name, script or parents contain this")
-    ap.add_argument("--full", action="store_true", help="show whole command lines, known kinds of secrets hidden")
+    ap.add_argument("--full", action="store_true", help="show the first 170 characters of each command line, known kinds of secrets hidden")
     a = ap.parse_args()
     if not 0 < a.seconds < 1e6:
         ap.error("--seconds has to be more than zero")
@@ -138,7 +140,7 @@ def main():
             chain.append(known[p][1])
             names.append(known[p][0])
             p = known[p][2]
-        if want and want not in " ".join([known[k][1]] + chain + names).lower() and not (" > " in want and on_map(known, k).lower().endswith(want)):
+        if want and want not in " ".join([known[k][1]] + chain + names).lower() and not (" > " in want and ("\\" + on_map(known, k).lower()).endswith("\\" + want)):
             continue                                    # start by start: another cmd and another python can have the same label
         times[known[k][1]] += 1
         fits += len(all_)
