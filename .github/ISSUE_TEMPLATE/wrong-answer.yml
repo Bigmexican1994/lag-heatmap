@@ -1,0 +1,20 @@
+name: It gave a wrong answer
+description: A wrong number, a wrong label, or a verdict that does not fit
+body:
+  - type: textarea
+    attributes:
+      label: What did you run, and what did it say?
+      description: Read it before you paste it. It can name your programs and folders.
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: What is the right answer, and how do you know?
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: System and Python version
+      placeholder: Windows 11, Python 3.12
+    validations:
+      required: true

@@ -1,0 +1,6 @@
+# Your machine's own notes and pictures. They name your programs and folders: keep them home.
+runs/
+references/my-pc.md
+games.txt
+__pycache__/
+*.pyc

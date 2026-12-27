@@ -1,0 +1,416 @@
+"""WHERE DO THE SECONDS AND GIGABYTES GO? Watches the whole PC and ranks what it finds.
+
+    python heatmap.py [--seconds 90] [--every 1] [--top 22] [--out DIR] [--name LABEL]
+    python heatmap.py --compare last           also say what grew and what shrank since the last run
+    python heatmap.py --compare FILE.json      ... or since a run you name
+
+Runs are kept in the skill's own runs folder, so any two days can be compared.
+
+Writes heatmap-<label>.html (a picture: one row per program, one column per moment, stronger
+color = more of the chip) and heatmap-<label>.json, and prints the ranked list.
+
+It splits script hosts (python, powershell, node...) by the SCRIPT they run. Fifty short PowerShell
+runs all read "powershell.exe" in Task Manager; here they are fifty runs of one named script.
+
+It only looks. One bulk Windows call per look, no dependencies, no admin. It opens a process ONLY to
+read the command line of a script host, never a game or any other app (anti-cheat software dislikes that).
+"""
+import argparse
+import collections
+import ctypes
+import html
+import json
+import os
+import re
+import struct
+import subprocess
+import sys
+import time
+
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if sys.platform != "win32" or struct.calcsize("P") != 8:
+    sys.exit("This one needs 64 bit Python on Windows. flame.py, bench.py and stall.py run anywhere.")
+ntdll = ctypes.WinDLL("ntdll")
+k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+k32.OpenProcess.restype = ctypes.c_void_p
+k32.CloseHandle.argtypes = [ctypes.c_void_p]
+ntdll.NtQueryInformationProcess.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p]
+HOSTS = {"powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "cmd.exe", "python.exe", "pythonw.exe", "node.exe",
+         "bash.exe", "sh.exe", "git.exe", "schtasks.exe", "tasklist.exe", "nvidia-smi.exe", "conhost.exe", "curl.exe", "wmic.exe"}
+SCRIPT_HOSTS = {"powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "cmd.exe", "python.exe", "pythonw.exe", "node.exe", "bash.exe", "sh.exe"}
+EXT = r"\.(?:ps1|vbs|pyw?|m?js|cjs|bat|cmd|sh)"
+EPOCH = 11644473600
+
+
+def snapshot():
+    """{(id, birth): (name, parent, cpu seconds, private bytes, disk+pipe bytes, working set)} in one call."""
+    size = 0x200000
+    while True:
+        buf, need = ctypes.create_string_buffer(size), ctypes.c_ulong(0)
+        st = ntdll.NtQuerySystemInformation(5, buf, size, ctypes.byref(need)) & 0xFFFFFFFF
+        if st == 0:
+            break
+        if st != 0xC0000004:
+            raise OSError("Windows refused the process list (0x%08X)" % st)
+        size = need.value + 0x80000
+    out, off = {}, 0
+    while True:
+        nxt = struct.unpack_from("<L", buf, off)[0]
+        born, user, kern = struct.unpack_from("<qqq", buf, off + 32)
+        ln = struct.unpack_from("<H", buf, off + 56)[0]
+        ptr = struct.unpack_from("<Q", buf, off + 64)[0]
+        pid, ppid = struct.unpack_from("<QQ", buf, off + 80)
+        ws = struct.unpack_from("<Q", buf, off + 144)[0]
+        priv = struct.unpack_from("<Q", buf, off + 200)[0]
+        rd, wr = struct.unpack_from("<QQ", buf, off + 232)
+        if pid:
+            name = ctypes.wstring_at(ptr, ln // 2) if ptr and ln else "?"
+            out[(pid, born)] = (name, ppid, (user + kern) / 1e7, priv, rd + wr, ws)
+        if not nxt:
+            return out
+        off += nxt
+
+
+def command_line(pid):
+    h = k32.OpenProcess(0x1000, False, pid)
+    if not h:
+        return ""
+    try:
+        buf = ctypes.create_string_buffer(0x8000)
+        if ntdll.NtQueryInformationProcess(h, 60, buf, 0x8000, None) != 0:
+            return ""
+        ln, ptr = struct.unpack_from("<H", buf, 0)[0], struct.unpack_from("<Q", buf, 8)[0]
+        return ctypes.wstring_at(ptr, ln // 2) if ptr and ln else ""
+    finally:
+        k32.CloseHandle(h)
+
+
+def words_of(cmd):
+    """A command line cut into words, quotes respected. The first word is the program itself."""
+    return [w for w, _ in _words(cmd)]
+
+
+def _words(text, single=False):
+    """[(word, where it starts)]. single: 'single quotes' count too, as they do inside PowerShell and bash."""
+    pat = r'"((?:\\"|[^"])*)"|' + (r"'([^']*)'" if single else r"(\0)") + r"|(\S+)"
+    return [(next(x for x in m.groups() if x is not None).replace('\\"', '"'), m.start()) for m in re.finditer(pat, text)]
+
+
+def _named(w):
+    """folder\\file if this word is a script by its ending, or nothing."""
+    if not re.fullmatch(r"[^\"|<>*?]+" + EXT, w, re.I):
+        return ""
+    p = w.replace("/", "\\")
+    folder = os.path.basename(os.path.dirname(p))
+    return (folder + "\\" if folder and not folder.endswith(":") else "") + os.path.basename(p)
+
+
+# options that are followed by a value, so that the value is never taken for the script
+VALUE = {"python": {"-W", "-X"}, "node": {"-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions", "--env-file"},
+         "bash": {"-O", "-o", "--rcfile", "--init-file"},
+         "powershell": {"-executionpolicy", "-ep", "-ex", "-exec", "-windowstyle", "-w", "-version", "-v", "-inputformat", "-outputformat", "-psconsolefile",
+                        "-configurationname", "-workingdirectory", "-wd", "-settingsfile", "-custompipename"}}
+
+
+def _script_in(host, args, depth=0):
+    """Which script does this host run? Only the word in the script's own place counts. A file that is
+    merely handed to a program is private: it is somebody's data, not the name of the program."""
+    host = {"pythonw": "python", "pwsh": "powershell", "sh": "bash", "cscript": "wscript"}.get(host, host)
+    words, i = _words(args, host == "bash"), 0
+    while i < len(words):
+        w, at = words[i]
+        low, rest = w.lower(), args[words[i + 1][1]:] if i + 1 < len(words) else ""
+        only = words[i + 1][0] if i + 2 == len(words) else ""           # one quoted word: the command is inside it
+        if host == "cmd":
+            if low[:2] in ("/c", "/k"):
+                return _command(w[2:] + " " + rest if len(w) > 2 else only or rest, depth)
+        elif host == "powershell":
+            if low in ("-file", "-f", "-fi", "-fil"):
+                return _named(words[i + 1][0]) if rest else ""
+            if low == "-c" or "-command".startswith(low) and len(low) > 2:
+                return _command(only or rest, depth)
+            if low.startswith("-e") and low not in VALUE[host]:         # -EncodedCommand
+                return ""
+            if not low.startswith("-"):
+                return _command(args[at:], depth)
+        elif host == "wscript":
+            if not low.startswith("//"):
+                return _named(w)
+        elif host == "python" and w == "-m":
+            return "python -m " + words[i + 1][0] if rest and re.fullmatch(r"[\w.]+", words[i + 1][0]) else ""
+        elif host == "python" and w.startswith("-c") or host == "node" and w in ("-e", "--eval", "-p", "--print", "-pe"):
+            return ""                                                   # code typed on the command line has no name
+        elif host == "bash" and re.fullmatch(r"-[a-z]*c[a-z]*", w):
+            return _command(words[i + 1][0], depth) if rest else ""
+        elif not w.startswith("-"):
+            return _named(w)
+        i += 2 if (low if host == "powershell" else w) in VALUE.get(host, ()) else 1
+    return ""
+
+
+def _command(text, depth):
+    """The first script that a command line inside a command line RUNS: `cd x && call y.cmd z` is y.cmd."""
+    if depth > 4:
+        return ""
+    if re.fullmatch(r"[A-Za-z]:[\\/][^\"'|<>*?=&;]*" + EXT, text.strip(), re.I) and not re.search(r"\s[-/]|" + EXT[:-1] + r"|exe|com)\s", text.strip(), re.I):
+        return _named(text.strip())                                     # one path, spaces allowed
+    pieces, quote = [""], ""
+    for ch in text:
+        if not quote and ch in "&|;\n":
+            pieces.append("")
+            continue
+        quote = ("" if ch == quote else quote) if quote else ch if ch in "\"'" else ""
+        pieces[-1] += ch
+    for piece in pieces:
+        words = _words(piece, True)
+        while words and (words[0][0].lower() in ("", "@", "@call", "call", ".", "{", "(", "try", "exec", "source", "start", "env", "nohup") or re.fullmatch(r"\w+=\S*", words[0][0])
+                         or words[0][0].startswith("/") and not _named(words[0][0])):
+            words.pop(0)
+        if not words:
+            continue
+        if " " in words[0][0] and not _named(words[0][0]):              # a whole command inside quotes
+            found = _command(words[0][0], depth + 1)
+            if found:
+                return found
+            continue
+        found = _named(words[0][0])
+        host = re.split(r"[\\/]", words[0][0].lower())[-1]
+        host = host[:-4] if host.endswith(".exe") else host
+        if not found and host + ".exe" in SCRIPT_HOSTS and len(words) > 1:
+            found = _script_in(host, piece[words[1][1]:], depth + 1)
+        if found:
+            return found
+    return ""
+
+
+def label_of(name, cmd):
+    """Turn a command line into the thing a person would call it: the script, by folder and file name.
+    Nothing else is ever copied out of it, because command lines carry passwords and private names."""
+    short = name[:-4] if name.lower().endswith(".exe") else name
+    words = _words(cmd)
+    if name.lower() not in SCRIPT_HOSTS or len(words) < 2:
+        return short
+    found = _script_in(short.lower(), cmd[words[1][1]:])
+    return found.replace("python -m", short + " -m", 1) if found else short
+
+
+GAMES = {"cod", "cs2", "valorant-win64-shipping", "fortniteclient-win64-shipping", "r5apex", "r5apex_dx12", "overwatch",
+         "rocketleague", "dota2", "league of legends", "eldenring", "gta5", "gta5_enhanced", "rdr2", "destiny2", "rainbowsix",
+         "bf6", "bf2042", "cyberpunk2077", "helldivers2", "escapefromtarkov", "rustclient", "minecraft.windows",
+         "robloxplayerbeta", "marvel-win64-shipping", "bg3", "bg3_dx11", "witcher3", "starfield"}
+
+
+def bare(name):
+    name = name.strip().lower()
+    return name[:-4] if name.endswith(".exe") else name
+
+
+def game_running(names):
+    """The name of a game that is running, or "". Whole names only, so "cod" never matches "Code".
+    Add your own, one program name per line, in a file named games.txt next to SKILL.md."""
+    known = set(GAMES)
+    try:
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "games.txt"), encoding="utf-8-sig") as f:
+            known |= {bare(x) for x in f if x.strip() and not x.startswith("#")}
+    except OSError:
+        pass
+    return next((n for n in names if bare(n) in known), "")
+
+
+def full_screen():
+    """True while Windows says a full screen game, video or presentation is up."""
+    state = ctypes.c_int(0)
+    try:
+        return ctypes.WinDLL("shell32").SHQueryUserNotificationState(ctypes.byref(state)) == 0 and state.value in (2, 3, 4)
+    except (OSError, AttributeError):
+        return False
+
+
+def spread(row, work, a, b, every, cols):
+    """Put the work done between second a and second b into the columns it really fell in."""
+    a = min(a, b - 1e-9)
+    for c in range(min(cols - 1, int(a / every)), min(cols - 1, int(b / every)) + 1):
+        end = b if c == cols - 1 else min(b, (c + 1) * every)      # the last column takes what is left over
+        row[c] += work * max(0.0, end - max(a, c * every)) / (b - a)
+
+
+def watch(seconds, every, look):
+    """Looks every `look` seconds (most helper programs live under one second) and adds up per `every`."""
+    label, rows, starts = {}, collections.defaultdict(collections.Counter), collections.Counter()
+    io, by_pid, look_cost = collections.Counter(), collections.Counter(), []
+
+    def tag(k, v, snap, ids):
+        if k in label:
+            return label[k]
+        low = v[0].lower()
+        lab = label_of(v[0], command_line(k[0]) if low in SCRIPT_HOSTS else "")
+        if low == "conhost.exe" or (low in HOSTS and lab.lower() == low[:-4]):
+            pk = ids.get(v[1])                      # who started it. Ids get reused: the parent must be older
+            if pk and pk != k and pk[1] <= k[1]:
+                up = tag(pk, snap[pk], snap, ids)
+                lab = up if low == "conhost.exe" else (up if " > " in up else up + " > " + lab)
+        label[k] = lab
+        return lab
+    prev = snapshot()
+    ids = {k[0]: k for k in prev}
+    for k, v in prev.items():                       # name what already runs before the clock starts
+        tag(k, v, prev, ids)
+    prev, t0 = snapshot(), time.time()
+    cols = max(1, int(round(seconds / every)))
+    n, last = 0, 0.0
+    while True:
+        n += 1
+        time.sleep(max(0.01, t0 + n * look - time.time()))
+        c0 = time.perf_counter()
+        cur = snapshot()
+        look_cost.append(time.perf_counter() - c0)
+        now = time.time()
+        ids = {k[0]: k for k in cur}
+        for k, v in cur.items():
+            base = prev.get(k)
+            lab = tag(k, v, cur, ids)
+            if base is None and k[1] / 1e7 - EPOCH > t0 - 1:
+                starts[lab] += 1
+            d = v[2] - (base[2] if base else 0.0)
+            if d > 0:
+                spread(rows[lab], d, last if base else min(max(last, k[1] / 1e7 - EPOCH - t0), now - t0), now - t0, every, cols)
+                by_pid[(lab, k[0])] += d
+            io[lab] += max(0, v[4] - (base[4] if base else 0))
+        prev, last = cur, now - t0
+        if now - t0 >= seconds:
+            break
+    dur = now - t0
+    mem = collections.Counter()
+    for k, v in prev.items():
+        mem[label[k]] += v[3]
+    top = {}
+    for (lab, pid), c in by_pid.items():
+        if c / dur > top.get(lab, (0, 0))[1]:
+            top[lab] = (pid, c / dur)
+    return {"seconds": dur, "looks": n, "cols": cols, "cores": {k: sum(r.values()) / dur for k, r in rows.items()},
+            "rows": {k: [round(r.get(i, 0) / (every if i < cols - 1 else max(dur - (cols - 1) * every, 0.01)), 4) for i in range(cols)] for k, r in rows.items()}, "top_pid": top,
+            "mem": dict(mem), "io": dict(io), "starts": dict(starts), "procs": len(prev), "look_ms": 1000 * sum(look_cost) / len(look_cost),
+            "game": game_running({v[0] for v in prev.values()}), "full_screen": full_screen()}
+
+
+def machine():
+    class MS(ctypes.Structure):
+        _fields_ = [("n", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [(x, ctypes.c_ulonglong) for x in "tp ap tc ac tv av ae".split()]
+    m = MS()
+    m.n = ctypes.sizeof(m)
+    k32.GlobalMemoryStatusEx(ctypes.byref(m))
+    try:
+        gpu = subprocess.run(["nvidia-smi", "--query-gpu=name,utilization.gpu,memory.used,memory.total,power.draw,temperature.gpu,pstate", "--format=csv,noheader"],
+                             capture_output=True, text=True, timeout=10, creationflags=0x08000000).stdout.strip()
+    except Exception:
+        gpu = ""
+    k32.GetTickCount64.restype = ctypes.c_ulonglong
+    return {"threads": os.cpu_count(), "ram_free_gb": m.ap / 2**30, "ram_gb": m.tp / 2**30, "commit_gb": (m.tc - m.ac) / 2**30,
+            "commit_max_gb": m.tc / 2**30, "gpu": gpu, "uptime_h": k32.GetTickCount64() / 3.6e6}
+
+
+EDGES = [0.02, 0.05, 0.10, 0.25, 0.50, 1.0, 2.0]              # cores; a cell under the first edge stays empty
+LIGHT = ["#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"]
+
+
+def page(d, m, top, title):
+    order = sorted(d["cores"], key=lambda k: -d["cores"][k])[:top]
+    n = d["cols"]
+    merge = max(1, -(-n // 90))                               # never more than about 90 columns
+    cols = -(-n // merge)
+    L, W, H = 250, max(6, min(16, 860 // cols)), 20
+    width, height = L + cols * W + 70, 26 + len(order) * H + 24
+    s = ['<svg viewBox="0 0 %d %d" width="%d" role="img" aria-label="Heat map: programs down the side, time across, stronger color is more of the chip">' % (width, height, width)]
+    for r, lab in enumerate(order):
+        y = 26 + r * H
+        s.append('<text class="lab" x="%d" y="%d" text-anchor="end">%s</text>' % (L - 10, y + 14, html.escape(lab if len(lab) < 36 else lab[:33] + "...")))
+        for c in range(cols):
+            part = d["rows"][lab][c * merge:(c + 1) * merge]
+            v = sum(part) / len(part)
+            b = sum(v >= e for e in EDGES)
+            s.append('<rect class="c%d" x="%d" y="%d" width="%d" height="%d" rx="2"><title>%s\n%d to %d s: %.2f cores</title></rect>' % (
+                b, L + c * W, y, W - 2, H - 2, html.escape(lab), c * merge * d["seconds"] / n, min(n, (c + 1) * merge) * d["seconds"] / n, v))
+        s.append('<text class="num" x="%d" y="%d">%.2f</text>' % (L + cols * W + 8, y + 14, d["cores"][lab]))
+    s.append('<text class="ax" x="%d" y="16">0 s</text><text class="ax" x="%d" y="16" text-anchor="end">%d s</text><text class="ax" x="%d" y="16">cores</text></svg>' % (
+        L, L + cols * W - 2, round(d["seconds"]), L + cols * W + 8))
+    key = "".join('<span><i class="k%d"></i>%s</span>' % (i + 1, ("%.2f and up" % e) if i == len(EDGES) - 1 else "%.2f" % e) for i, e in enumerate(EDGES))
+
+    def table(head, rows):
+        return "<table><tr>%s</tr>%s</table>" % ("".join("<th>%s</th>" % h for h in head), "".join("<tr>%s</tr>" % "".join("<td>%s</td>" % html.escape(str(c)) for c in r) for r in rows))
+    ramp = lambda cols_, pre, prop: "".join(".%s%d{%s:%s}" % (pre, i + 1, prop, c) for i, c in enumerate(cols_))
+    dark = LIGHT[::-1]
+    css = """:root{color-scheme:light dark}body{margin:0;padding:28px;background:#fff;color:#191919;font:15px/1.5 system-ui,Segoe UI,sans-serif}
+h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:28px 0 8px}p{color:#666;margin:0 0 14px;max-width:75ch}
+.plot{overflow-x:auto}.lab,.num,.ax{font-size:12px;fill:#191919}.ax{fill:#666}.c0{fill:transparent}rect:hover{stroke:#191919;stroke-width:1.5}
+.key{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:#666;margin:8px 0}.key i{display:inline-block;width:14px;height:14px;border-radius:3px;vertical-align:-2px;margin-right:5px}
+table{border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}th{text-align:left;color:#666;font-weight:500}td,th{padding:4px 18px 4px 0;border-bottom:1px solid #8883}
+""" + ramp(LIGHT, "c", "fill") + ramp(LIGHT, "k", "background") + "@media(prefers-color-scheme:dark){body{background:#191919;color:#efefef}p,th,.key{color:#9c9c9c}.lab,.num{fill:#efefef}.ax{fill:#9c9c9c}rect:hover{stroke:#efefef}" + ramp(dark, "c", "fill") + ramp(dark, "k", "background") + "}"
+    total = sum(v for k, v in d["cores"].items())
+    return """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>%s</title><style>%s</style>
+<h1>%s</h1><p>%s, watched %.0f seconds. All programs together used %.2f of %d threads. %d programs running, up %.1f hours. The stronger a square stands out, the more of the chip that program used at that moment.</p>
+<div class="key"><b>Cores:</b>%s</div><div class="plot">%s</div>
+<h2>Memory promised to each program</h2><p>%.1f of %.1f GB promised, %.1f GB of memory free.</p>%s
+<h2>Started over and over while I watched</h2><p>At least this many. A program that lived less than a tenth of a second can slip by.</p>%s""" % (
+        html.escape(title), css, html.escape(title), time.strftime("%d %b %Y %H:%M"), d["seconds"], total, m["threads"], d["procs"], m["uptime_h"], key, "".join(s),
+        m["commit_gb"], m["commit_max_gb"], m["ram_free_gb"],
+        table(["program", "GB"], [(k, "%.2f" % (v / 2**30)) for k, v in sorted(d["mem"].items(), key=lambda x: -x[1])[:15]]),
+        table(["program", "starts", "a minute"], [(k, v, "%.0f" % (60 * v / d["seconds"])) for k, v in sorted(d["starts"].items(), key=lambda x: -x[1])[:12]]))
+
+
+def compare(d, old):
+    print("\nSINCE %s (up %.1f h then)" % (old["when"], old["machine"]["uptime_h"]))
+    for what, key, div, small in (("chip, cores", "cores", 1.0, 0.05), ("memory, GB", "mem", 2**30, 0.15)):
+        diff = {k: (d[key].get(k, 0) - old[key].get(k, 0)) / div for k in set(d[key]) | set(old[key])}
+        big = sorted((k for k in diff if abs(diff[k]) >= small), key=lambda k: -abs(diff[k]))[:10]
+        print("  %-12s %+.2f in all | %s" % (what, sum(diff.values()), " | ".join("%s %+.2f" % (k, diff[k]) for k in big) or "nothing moved"))
+    print("  One look each way is a hint, not proof: what was open differs. Prove a fix with bench.py --numbers.")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--seconds", type=float, default=90)
+    ap.add_argument("--every", type=float, default=1.0, help="seconds per column of the picture")
+    ap.add_argument("--look", type=float, default=0.1, help="seconds between looks")
+    ap.add_argument("--top", type=int, default=22)
+    ap.add_argument("--name", default=time.strftime("%Y%m%d-%H%M%S"))
+    ap.add_argument("--title", default="Where this PC's time goes")
+    ap.add_argument("--out", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "runs"))
+    ap.add_argument("--compare", metavar="last|FILE")
+    a = ap.parse_args()
+    before = a.compare
+    if before == "last":                            # the newest run of about the same length, or none
+        past = sorted((os.path.join(a.out, f) for f in (os.listdir(a.out) if os.path.isdir(a.out) else []) if f.startswith("heatmap-") and f.endswith(".json")), key=os.path.getmtime)
+        past = [f for f in past if 0.6 <= json.load(open(f, encoding="utf-8"))["seconds"] / a.seconds <= 1.7]
+        before = past[-1] if past else None
+    old = json.load(open(before, encoding="utf-8")) if before else None         # read it now: this run may write over it
+    k32.GetCurrentProcess.restype = ctypes.c_void_p
+    k32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+    k32.SetPriorityClass(k32.GetCurrentProcess(), 0x4000)       # below normal: never compete with a game
+    d = watch(a.seconds, a.every, a.look)
+    m = machine()
+    os.makedirs(a.out, exist_ok=True)
+    base = os.path.join(a.out, "heatmap-" + a.name)
+    json.dump({"when": time.strftime("%Y-%m-%d %H:%M:%S"), "machine": m, **d}, open(base + ".json", "w", encoding="utf-8"))
+    open(base + ".html", "w", encoding="utf-8").write(page(d, m, a.top, a.title))
+    print("WATCHED %.0f s, %d looks (one look took %.1f ms) | up %.1f h | %d programs" % (d["seconds"], d["looks"], d["look_ms"], m["uptime_h"], d["procs"]))
+    print("CHIP %.2f of %d threads busy | MEMORY %.1f GB free, %.1f of %.1f GB promised (%.0f%%)" % (
+        sum(d["cores"].values()), m["threads"], m["ram_free_gb"], m["commit_gb"], m["commit_max_gb"], 100 * m["commit_gb"] / m["commit_max_gb"]))
+    print("CARD " + (m["gpu"] or "not read (only NVIDIA cards, through nvidia-smi)"))
+    print("GAME " + (d["game"] + " IS RUNNING: look only, change nothing" if d["game"] else
+                     "SOMETHING IS FULL SCREEN: treat it as a game, look only, change nothing" if d["full_screen"] else
+                     "none that I know by name, and nothing is full screen"))
+    print("\n%-40s %7s %7s %8s %9s %9s  %s" % ("RANKED BY CHIP TIME", "cores", "peak", "GB", "starts/min", "MB/s i/o", "busiest one (id, cores)"))
+    for k in sorted(d["cores"], key=lambda k: -d["cores"][k])[:a.top]:
+        print("%-40s %7.2f %7.2f %8.2f %9.0f %9.1f   %d  %.2f" % ((k[:40], d["cores"][k], max(d["rows"][k] or [0]), d["mem"].get(k, 0) / 2**30, 60 * d["starts"].get(k, 0) / d["seconds"],
+                                                                 d["io"].get(k, 0) / 2**20 / d["seconds"]) + tuple(d["top_pid"].get(k, (0, 0)))))
+    print("\nRANKED BY MEMORY PROMISED: " + " | ".join("%s %.2f" % (k, v / 2**30) for k, v in sorted(d["mem"].items(), key=lambda x: -x[1])[:12]))
+    print("STARTED MOST, a minute, at least (%.0f in all): " % (60 * sum(d["starts"].values()) / d["seconds"]) + (" | ".join("%s %.0f" % (k, 60 * v / d["seconds"]) for k, v in sorted(d["starts"].items(), key=lambda x: -x[1])[:10]) or "nothing"))
+    if before:
+        compare(d, old)
+    elif a.compare:
+        print("\nNo earlier run to compare with. This one is the first.")
+    print("\npicture: %s.html" % base)
+
+
+if __name__ == "__main__":
+    main()

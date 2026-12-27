@@ -1,0 +1,114 @@
+"""DID THE CHANGE REALLY HELP? Times the old way against the new way, and does the math.
+
+    python bench.py --before "python old.py" --after "python new.py" [-n 15] [--same-output]
+    python bench.py --numbers before.txt after.txt          one measurement per line, lower is better
+                                                            (MB, watts, cores, frame time: anything)
+
+The two are run turn by turn in a shuffled order, so a busy moment on the PC hits both alike, and the
+first run of each is thrown away (cold disk). Then:
+  speedup     median before / median after, with a 95% range (bootstrap, 5,000 resamples)
+  luck        how often shuffling the labels alone would separate the two this well (permutation
+              test on ranks)
+VERDICT is FASTER or SLOWER only when luck is under 1 in 100, the gap is over --floor (3%), and the
+middle run and the ranks point the same way. Anything else is NO REAL DIFFERENCE, and the change
+should come back out.
+
+BOTH COMMANDS RUN MANY TIMES (n + 1 each). Only give it commands that are safe to repeat: nothing
+that sends, buys, deletes, deploys, or writes to a live database.
+"""
+import argparse
+import hashlib
+import random
+import statistics as st
+import subprocess
+import sys
+import time
+
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+
+def once(cmd):
+    """(seconds, exit code, fingerprint of what it printed, how much it printed). Errors are kept apart
+    from the answer, so a command that only complains can never pass for one that answered."""
+    t = time.perf_counter()
+    r = subprocess.run(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=0x08000000 if sys.platform == "win32" else 0)
+    return time.perf_counter() - t, r.returncode, hashlib.sha256(r.stdout).hexdigest(), len(r.stdout)
+
+
+def luck(b, a, rng, tries=10000):
+    """Permutation test on ranks: put all readings in order, then ask how often dealing the labels out
+    at random would separate the two groups this well. Ranks, so one freak slow run cannot decide it.
+    Returns (that chance, lean). lean over 0 = the new way tends to be the faster one."""
+    both = sorted(b + a)
+    rank = {v: (both.index(v) + len(both) - 1 - both[::-1].index(v)) / 2.0 for v in set(both)}     # ties share a rank
+    r = [rank[v] for v in b + a]
+    n, mid = len(b), len(b) * (len(both) - 1) / 2.0
+    lean = sum(r[:n]) - mid
+    seen, hits = abs(lean), 0
+    for _ in range(tries):
+        rng.shuffle(r)
+        hits += abs(sum(r[:n]) - mid) >= seen - 1e-9
+    return (hits + 1) / (tries + 1), lean
+
+
+def judge(b, a, unit, floor, rng):
+    mb, ma = st.median(b), st.median(a)
+    boots = sorted(st.median(rng.choices(b, k=len(b))) / max(st.median(rng.choices(a, k=len(a))), 1e-12) for _ in range(5000))
+    lo, hi = boots[125], boots[4874]
+    p, lean = luck(b, a, rng)
+    print("before: middle %.4g %s (best %.4g, worst %.4g, %d runs)" % (mb, unit, min(b), max(b), len(b)))
+    print("after:  middle %.4g %s (best %.4g, worst %.4g, %d runs)" % (ma, unit, min(a), max(a), len(a)))
+    print("before / after = %.2fx, 95%% range %.2fx to %.2fx | luck alone separates them this well %.2f%% of the time" % (mb / max(ma, 1e-12), lo, hi, 100 * p))
+    agree = (lean > 0) == (mb > ma)         # the middle run can say faster while most runs got slower
+    real = p < 0.01 and abs(mb - ma) > floor * mb and agree
+    word = ("FASTER" if ma < mb else "SLOWER") if real else "NO REAL DIFFERENCE"
+    print("VERDICT: " + word + ("" if real else ". Take the change back out, or measure more runs."))
+    if p < 0.01 and not agree:
+        print("(the middle run and the rest of the runs point opposite ways, so neither side wins)")
+    if len(b) < 5 or len(a) < 5:
+        print("(under 5 runs a side the luck test cannot reach 1 in 100: use at least 8)")
+    return word
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--before")
+    ap.add_argument("--after")
+    ap.add_argument("--numbers", nargs=2, metavar=("BEFORE", "AFTER"))
+    ap.add_argument("-n", type=int, default=15)
+    ap.add_argument("--unit", default="s")
+    ap.add_argument("--floor", type=float, default=0.03)
+    ap.add_argument("--same-output", action="store_true", help="fail if the two print different things")
+    x = ap.parse_args()
+    rng = random.Random(1)
+    if x.numbers:
+        b, a = ([float(v) for v in open(f, encoding="utf-8-sig").read().split()] for f in x.numbers)
+        judge(b, a, x.unit if x.unit != "s" else "", x.floor, rng)
+        return 0
+    if not (x.before and x.after):
+        ap.error("give --before and --after, or --numbers")
+    cmds, times, outs = {"b": x.before, "a": x.after}, {"b": [], "a": []}, {"b": set(), "a": set()}
+    printed = False
+    for turn in range(x.n + 1):
+        for k in rng.sample("ba", 2):
+            t, code, h, size = once(cmds[k])
+            if code:
+                sys.exit("STOPPED: the %s command failed with exit code %d. A fast failure is not a speedup." % ("before" if k == "b" else "after", code))
+            if not turn:
+                continue                                    # the first run of each is only a warm-up
+            times[k].append(t)
+            outs[k].add(h)
+            printed = printed or size > 0
+    if x.same_output:
+        for k, who in (("b", "old"), ("a", "new")):
+            if len(outs[k]) > 1:
+                sys.exit("STOPPED: the %s way does not print the same thing every time, so nobody can say that the answer is the same. Take the clock, the counter or the random part out of what it prints." % who)
+        if outs["b"] != outs["a"]:
+            sys.exit("STOPPED: the new way prints something DIFFERENT from the old way. It is not the same job, so its time does not count.")
+        print("same answer both ways: yes" if printed else "same answer both ways: NOT CHECKED. Neither command prints anything, so compare what they write")
+    judge(times["b"], times["a"], "s", x.floor, rng)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

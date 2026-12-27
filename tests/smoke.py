@@ -1,0 +1,171 @@
+"""Runs every script for real and checks what it says. No test framework needed:  python tests/smoke.py"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+S = os.path.join(ROOT, "scripts")
+WIN = sys.platform == "win32"
+bad = []
+
+
+def run(name, *args):
+    r = subprocess.run([sys.executable, os.path.join(S, name)] + list(args), capture_output=True, text=True, encoding="utf-8", timeout=180)
+    return r.returncode, r.stdout + r.stderr
+
+
+def check(what, ok, said=""):
+    print(("PASS  " if ok else "FAIL  ") + what)
+    if not ok:
+        bad.append(what)
+        print("      " + said[-600:].replace("\n", "\n      "))
+
+
+with tempfile.TemporaryDirectory() as T:
+    p = lambda f: os.path.join(T, f)
+
+    # SKILL.md: the header an agent reads, and every script and file it points to
+    text = open(os.path.join(ROOT, "SKILL.md"), encoding="utf-8").read()
+    head = text.split("---")[1]
+    desc = re.search(r"^description: (.+)$", head, re.M)
+    check("SKILL.md has a name and a description under 1,024 letters", "name: speed-up" in head and bool(desc) and len(desc.group(1)) <= 1024, head)
+    told = set(re.findall(r"scripts/\w+\.py|references/[\w.-]+\.md", text)) - {"references/my-pc.md"}
+    check("every file SKILL.md points to exists", all(os.path.exists(os.path.join(ROOT, t)) for t in told), str(told))
+
+    # bench.py: a real win, no change, a different answer, a crash, plain numbers
+    py = '"%s"' % sys.executable
+    open(p("slow.py"), "w").write("import time; time.sleep(0.12); print(7)")
+    open(p("fast.py"), "w").write("import time; time.sleep(0.02); print(7)")
+    open(p("other.py"), "w").write("print(8)")
+    open(p("crash.py"), "w").write("raise SystemExit(3)")
+    cmd = lambda f: '%s "%s"' % (py, p(f))
+    code, out = run("bench.py", "--before", cmd("slow.py"), "--after", cmd("fast.py"), "-n", "8", "--same-output")
+    check("bench: a real speedup is called FASTER", "VERDICT: FASTER" in out, out)
+    code, out = run("bench.py", "--before", cmd("slow.py"), "--after", cmd("other.py"), "-n", "5", "--same-output")
+    check("bench: a different answer is refused", code != 0 and "DIFFERENT" in out, out)
+    code, out = run("bench.py", "--before", cmd("slow.py"), "--after", cmd("crash.py"), "-n", "5")
+    check("bench: a crash is refused, however fast", code != 0 and "failed" in out, out)
+    open(p("a.txt"), "w").write("\n".join("10.%d" % i for i in range(9)))
+    open(p("b.txt"), "w").write("\n".join("5.%d" % i for i in range(9)))
+    code, out = run("bench.py", "--numbers", p("a.txt"), p("b.txt"), "--unit", "MB")
+    check("bench: plain numbers, lower is better", "VERDICT: FASTER" in out, out)
+    code, out = run("bench.py", "--numbers", p("a.txt"), p("a.txt"), "--unit", "MB")
+    check("bench: the same numbers are NO REAL DIFFERENCE", "NO REAL DIFFERENCE" in out, out)
+
+    open(p("mute.py"), "w").write("import sys; print(7, file=sys.stderr)")
+    code, out = run("bench.py", "--before", cmd("fast.py"), "--after", cmd("mute.py"), "-n", "5", "--same-output")
+    check("bench: an answer that went missing is refused, even if errors look the same", code != 0 and "DIFFERENT" in out, out)
+    open(p("m1.txt"), "w").write(" ".join(["9"] * 15 + ["11"] * 16))
+    open(p("m2.txt"), "w").write(" ".join(["10"] * 16 + ["12"] * 15))
+    code, out = run("bench.py", "--numbers", p("m1.txt"), p("m2.txt"))
+    check("bench: 30 of 31 runs slower is never called FASTER", "FASTER" not in out, out)
+
+    # An answer that changes from run to run cannot be compared, even when both sides print the same set of answers.
+    for name in ("count1.py", "count2.py"):
+        open(p(name), "w").write("import os\nf = %r\nn = int(open(f).read()) + 1 if os.path.exists(f) else 1\nopen(f, 'w').write(str(n)); print(n)\n" % p(name + ".n"))
+    code, out = run("bench.py", "--before", cmd("count1.py"), "--after", cmd("count2.py"), "-n", "5", "--same-output")
+    check("bench: an answer that changes every run is never called the same", code != 0 and "same answer both ways: yes" not in out, out)
+    open(p("once.py"), "w").write("import os, sys\nf = %r\nif not os.path.exists(f):\n    open(f, 'w').close(); sys.exit(3)\nprint(7)\n" % p("once.flag"))
+    code, out = run("bench.py", "--before", cmd("fast.py"), "--after", cmd("once.py"), "-n", "5")
+    check("bench: a failure in the very first run counts too", code != 0 and "failed" in out, out)
+    ex = lambda f: '%s "%s"' % (py, os.path.join(ROOT, "examples", f))
+    code, out = run("bench.py", "--before", ex("old.py"), "--after", ex("new.py"), "-n", "6", "--same-output")
+    check("bench: the example in the README works", code == 0 and "same answer both ways: yes" in out, out)
+
+    # flame.py: stacks from anywhere, and a Node or Chrome profile
+    open(p("x.folded"), "w").write("main;load;parse 80\nmain;load 5\nmain;draw 15\n")
+    code, out = run("flame.py", "folded", p("x.folded"), "--out", T, "--name", "t")
+    check("flame: the biggest line comes first", re.search(r"own +total +where\n +80\.0% +80\.0% +parse", out) is not None and os.path.exists(p("flame-t.html")), out)
+    fn = lambda i, n, kids: {"id": i, "callFrame": {"functionName": n, "url": "app.js", "lineNumber": i}, "children": kids}
+    json.dump({"nodes": [fn(1, "(root)", [2, 3]), fn(2, "hot", []), fn(3, "cold", [])], "samples": [2, 2, 2, 3], "timeDeltas": [100] * 4}, open(p("x.cpuprofile"), "w"))
+    code, out = run("flame.py", "cpuprofile", p("x.cpuprofile"), "--out", T, "--name", "n")
+    check("flame: reads a .cpuprofile", re.search(r"75\.0% +75\.0% +hot", out) is not None, out)
+
+    # Node says which LINES the time went to. A web address can carry a password, so only the file name may show.
+    hot = {"id": 2, "callFrame": {"functionName": "hot", "url": "https://me:SECRET1@host/x/app.js?token=SECRET1#SECRET1", "lineNumber": 0}, "positionTicks": [{"line": 5, "ticks": 9}, {"line": 3, "ticks": 1}]}
+    odd = {"id": 3, "callFrame": {"functionName": "odd", "url": "data:text/javascript,let a='SECRET1/SECRET1'", "lineNumber": 0}}
+    json.dump({"nodes": [dict(fn(1, "(root)", [2, 3])), hot, odd], "samples": [2] * 9 + [3], "timeDeltas": [100] * 10}, open(p("y.cpuprofile"), "w"))
+    code, out = run("flame.py", "cpuprofile", p("y.cpuprofile"), "--out", T, "--name", "y")
+    check("flame: names the slow line, not where the function starts", re.search(r"where\n +81\.0% .*app\.js:5", out) is not None, out)
+    check("flame: nothing private from a web address is copied", "SECRET1" not in out + open(p("flame-y.html"), encoding="utf-8").read(), out)
+
+    code, out = run("flame.py", "run", "--seconds", "1", "--out", T, "--name", "gone", "--", p("not_there.py"), "SECRET123")
+    page = p("flame-gone.html")
+    check("flame: a failed recording is an error, and no argument is ever copied", code != 0 and not os.path.exists(page) and "SECRET123" not in out, out)
+    if shutil.which("py-spy") and sys.platform != "darwin":        # a Mac asks for the administrator password first
+        open(p("hot.py"), "w").write("import time\ndef hot():\n    t = time.time()\n    while time.time() - t < 3: sum(range(500))\nhot()\n")
+        code, out = run("flame.py", "run", "--seconds", "10", "--out", T, "--name", "hot", "--", p("hot.py"), "SECRET123")
+        check("flame: watches a real program and names the slow function", code == 0 and re.search(r"where\n +\d+\.\d% +\d+\.\d% +hot ", out) is not None and "SECRET123" not in out + open(p("flame-hot.html"), encoding="utf-8").read(), out)
+        open(p("dies.py"), "w").write(open(p("hot.py")).read() + "raise SystemError('SECRET123')\n")
+        code, out = run("flame.py", "run", "--seconds", "10", "--out", T, "--name", "dies", "--", p("dies.py"))
+        check("flame: says so when the program crashed", "crashed" in out and "SECRET123" not in out, out)
+
+    code, out = run("stall.py", "2.5")
+    check("stall: prints a line a second", len(re.findall(r"^\d\d:\d\d:\d\d,[\d.]+,\d+,\d+$", out, re.M)) >= 1, out)
+
+    if WIN:
+        sys.path.insert(0, S)
+        import heatmap
+        import starts
+        lines = [("curl.exe", r"C:\T\curl.exe --oauth2-bearer SECRET1 -T app.py", "curl"), ("node.exe", "node C:/x/hooks/run.mjs --key SECRET1", r"hooks\run.mjs"),
+                 ("python.exe", '"C:\\Program Files\\Py\\python.exe" "C:\\My Apps\\job one.py" --token SECRET1', r"My Apps\job one.py"),
+                 ("bash.exe", 'bash -c "\\"C:/a/b/pre.sh\\" SECRET1 x"', r"b\pre.sh"), ("python.exe", "python -m http.server SECRET1", "python -m http.server"),
+                 ("python.exe", 'python -c "print(\'SECRET1.py\')"', "python")]
+        lines += [("cmd.exe", r"cmd /d /c curl -T C:\private\SECRET1.py https://host/x", "cmd"), ("cmd.exe", r'cmd /c "C:\jobs\night.bat" SECRET1', r"jobs\night.bat"),
+                  ("cmd.exe", r"cmd /s /c python C:\jobs\sum.py C:\private\SECRET1.py", r"jobs\sum.py"), ("cmd.exe", r"cmd /c cd C:\a && call C:\jobs\b.cmd", r"jobs\b.cmd"),
+                  ("powershell.exe", r"powershell -NoProfile -Command Send-Mail C:\private\SECRET1.ps1", "powershell"),
+                  ("powershell.exe", "powershell -c \"& 'C:\\my jobs\\t.ps1' SECRET1\"", r"my jobs\t.ps1"), ("powershell.exe", r"powershell -NoProfile -ExecutionPolicy Bypass -File C:\jobs\t.ps1 SECRET1.ps1", r"jobs\t.ps1"),
+                  ("bash.exe", "bash -lc 'cat /home/me/SECRET1.sh'", "bash"), ("powershell.exe", "powershell -noexit -command 'try { . \"C:\\ed\\hook.ps1\" SECRET1 } catch {}'", r"ed\hook.ps1"), ("python.exe", r"python -u -W ignore C:\jobs\t.py C:\private\SECRET1.py", r"jobs\t.py"),
+                  ("python.exe", r"python C:\jobs\noending C:\private\SECRET1.py", "python"), ("wscript.exe", r'wscript //B "C:\jobs\quiet.vbs" SECRET1', r"jobs\quiet.vbs")]
+        got = [heatmap.label_of(n, c) for n, c, _ in lines]
+        check("labels name the script and nothing else", got == [w for _, _, w in lines], str(got))
+        cmds = ["curl -H 'Authorization: Bearer SECRET1'", "curl --oauth2-bearer SECRET1 x", "x --password=SECRET1", "git clone https://me:SECRET1@host/x",
+                "curl -u me:SECRET1 x", "t --key sk-SECRET1aaaaaaaaaaaa", "mysql --pwd SECRET1"]
+        stuck = ["curl -dSECRET1 https://host", "mysql -pSECRET1 db", "curl -uSECRET1:x y", "tool -tokenSECRET1", "x --password=SECRET1", "powershell -NoProfile -File x.ps1 -Token SECRET1"]
+        check("starts: a value glued to its option is not shown", not any("SECRET1" in starts.shown(c, False) for c in stuck) and "-NoProfile" in starts.shown(stuck[-1], False), str([starts.shown(c, False) for c in stuck]))
+        asked = []
+        real, heatmap.command_line = heatmap.command_line, lambda pid: asked.append(pid) or ""
+        heatmap.watch(0.3, 0.1, 0.1)
+        names = {k[0]: v[0].lower() for k, v in heatmap.snapshot().items()}
+        heatmap.command_line = real
+        check("heatmap: only asks script hosts what they run", not [names[i] for i in asked if i in names and names[i] not in heatmap.SCRIPT_HOSTS], str({names.get(i) for i in asked}))
+        check("starts: secrets are hidden in --full", not any("SECRET1" in starts.clean(c) for c in cmds), str([starts.clean(c) for c in cmds]))
+        check("starts: by default only option names are shown", not any("SECRET1" in starts.shown(c, False) for c in cmds + [c for _, c, _ in lines]), "")
+        row = __import__("collections").Counter()
+        for i in range(10):
+            heatmap.spread(row, 1.03, i * 1.03, (i + 1) * 1.03, 1.0, 10)      # one core, steady, looks that drift
+        check("heatmap: steady work stays steady", all(abs(row[c] - 1.0) < 0.01 for c in range(9)) and abs(sum(row.values()) - 10.3) < 0.01, str(row))
+
+        # Plant a busy script and a script that starts programs over and over, then ask who it is.
+        open(p("planted_busy.py"), "w").write("import time\nt = time.time()\nwhile time.time() - t < 60: pass\n")
+        open(p("planted_starter.py"), "w").write("import subprocess, time\nt = time.time()\nwhile time.time() - t < 60:\n    subprocess.run('cmd /c exit', creationflags=0x08000000); time.sleep(0.2)\n")
+        kids = [subprocess.Popen([sys.executable, p(f)], creationflags=0x08000000) for f in ("planted_busy.py", "planted_starter.py")]
+        try:
+            time.sleep(1.5)
+            code, out = run("heatmap.py", "--seconds", "8", "--out", T, "--name", "h1", "--top", "40")
+            row = re.search(r"planted_busy\.py +([\d.]+)", out)
+            check("heatmap: names the busy script, about 1 core", row is not None and float(row.group(1)) > 0.5, out)
+            check("heatmap: sees programs starting over and over", re.search(r"STARTED MOST.*planted_starter\.py", out) is not None, out)
+            check("heatmap: writes the picture and the data", os.path.exists(p("heatmap-h1.html")) and os.path.exists(p("heatmap-h1.json")), out)
+            code, out = run("starts.py", "--seconds", "5", "--who", "planted_starter")
+            check("starts: says who keeps starting them", re.search(r"cmd +< +\S*planted_starter\.py", out) is not None, out)
+        finally:
+            for k in kids:
+                k.kill()
+        code, out = run("heatmap.py", "--seconds", "8", "--out", T, "--name", "h2", "--compare", "last")
+        check("heatmap: --compare last shows what shrank", "SINCE " in out and re.search(r"planted_busy\.py -", out) is not None, out)
+        old = json.load(open(p("heatmap-h1.json"), encoding="utf-8"))
+        json.dump(old, open(p("heatmap-h3.json"), "w", encoding="utf-8"))
+        code, out = run("heatmap.py", "--seconds", "8", "--out", T, "--name", "h3", "--compare", p("heatmap-h3.json"))
+        check("heatmap: comparing with a run of the same name still compares", re.search(r"planted_busy\.py -", out) is not None, out)
+    else:
+        code, out = run("heatmap.py", "--seconds", "2")
+        check("heatmap: says plainly that it needs Windows", code != 0 and "Windows" in out, out)
+
+print("\n%s" % ("ALL PASSED" if not bad else "FAILED: " + ", ".join(bad)))
+sys.exit(bool(bad))

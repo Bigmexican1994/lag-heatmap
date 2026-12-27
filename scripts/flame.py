@@ -1,0 +1,162 @@
+"""FLAME GRAPH for ONE slow program: which line of code is the time going to?
+
+    python flame.py pid 1234 [--seconds 30]              a Python program that is already running
+    python flame.py run [--seconds 60] -- script.py args      start a Python script and watch it
+    python flame.py cpuprofile FILE.cpuprofile            Node or Chrome (node --cpu-prof app.js makes one)
+    python flame.py folded FILE                           stacks from anything: "a;b;c 12" per line
+
+Writes flame-<label>.html (wide bar = lots of time, a bar sits under whoever called it) and prints the
+ranked checklist. Python needs py-spy (pip install py-spy). It reads from outside and does not pause
+the program (--nonblocking), so a few samples may be torn; that is fine for finding the big bar.
+"""
+import argparse
+import collections
+import html
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+
+def spy():
+    p = shutil.which("py-spy") or os.path.join(os.path.dirname(sys.executable), "Scripts", "py-spy.exe")
+    if not os.path.exists(p):
+        sys.exit("py-spy is not installed. Install it with:  python -m pip install py-spy")
+    return p
+
+
+def read_folded(path):
+    out = collections.Counter()
+    for line in open(path, encoding="utf-8", errors="replace"):
+        stack, _, n = line.rstrip().rpartition(" ")
+        if stack and n.isdigit():
+            out[tuple(stack.split(";"))] += int(n)
+    return out
+
+
+def file_of(url):
+    """Only the file name out of a web address. The rest of it can hold a name, a password or a token."""
+    if not url:
+        return "native"
+    if url.split(":", 1)[0] in ("data", "blob", "javascript"):
+        return "inline"
+    path = re.sub(r"^[A-Za-z][\w+.-]*://[^/?#]*", "", re.split(r"[?#]", url)[0])
+    return re.split(r"[/\\]", path.rstrip("/"))[-1] or "page"
+
+
+def read_cpuprofile(path):
+    p = json.load(open(path, encoding="utf-8"))
+    nodes = {n["id"]: n for n in p["nodes"]}
+    parent = {c: n["id"] for n in p["nodes"] for c in n.get("children", [])}
+    spent = collections.Counter()
+    for sid, dt in zip(p.get("samples", []), p.get("timeDeltas", [])):
+        spent[sid] += max(dt, 0)
+    out = collections.Counter()
+    for nid, us in spent.items():
+        stack, ticks = [], [t for t in nodes.get(nid, {}).get("positionTicks", []) if t["ticks"] > 0]
+        name, where = (nodes[nid]["callFrame"]["functionName"] or "(anonymous)", file_of(nodes[nid]["callFrame"]["url"])) if nid in nodes else ("", "")
+        while nid in nodes:
+            f = nodes[nid]["callFrame"]
+            if f["functionName"] != "(root)":
+                stack.append("%s (%s:%d)" % (f["functionName"] or "(anonymous)", file_of(f["url"]), f["lineNumber"] + 1))
+            nid = parent.get(nid)
+        if stack and stack[-1] not in ("(idle) (native:0)", "(program) (native:0)"):
+            stack = tuple(reversed(stack))
+            if ticks:                                       # the profile says which LINES the time went to
+                for t in ticks:
+                    out[stack + ("line %d of %s (%s:%d)" % (t["line"], name, where, t["line"]),)] += us * t["ticks"] / float(sum(t["ticks"] for t in ticks))
+            else:
+                out[stack] += us
+    return out
+
+
+def draw(stacks, title, note):
+    total = sum(stacks.values())
+    root = {"n": total, "kids": {}}
+    depth = 0
+    for st, n in stacks.items():
+        node = root
+        depth = max(depth, len(st))
+        for f in st:
+            node = node["kids"].setdefault(f, {"n": 0, "kids": {}})
+            node["n"] += n
+    W, H, out = 1180.0, 19, []
+
+    def walk(node, x, lvl):
+        for name, k in sorted(node["kids"].items(), key=lambda kv: -kv[1]["n"]):
+            w = W * k["n"] / total
+            if w >= 1.5:
+                pct = 100.0 * k["n"] / total
+                step = "a" if pct >= 40 else "b" if pct >= 15 else "c" if pct >= 5 else "d"
+                text = html.escape(name[:int(w / 6.6)]) if w > 40 else ""
+                out.append('<g><title>%s\n%.1f%% of the time</title><rect class="%s" x="%.1f" y="%d" width="%.1f" height="%d" rx="2"/><text class="t%s" x="%.1f" y="%d">%s</text></g>' % (
+                    html.escape(name), pct, step, x, lvl * H, max(w - 1.5, 0.8), H - 2, step, x + 5, lvl * H + 13, text))
+                walk(k, x, lvl + 1)
+            x += w
+    walk(root, 0.0, 0)
+    css = """:root{color-scheme:light dark}body{margin:0;padding:28px;background:#fff;color:#191919;font:15px/1.5 system-ui,Segoe UI,sans-serif}h1{font-size:22px;margin:0 0 4px}p{color:#666;margin:0 0 16px;max-width:80ch}
+.plot{overflow-x:auto}text{font-size:11.5px;pointer-events:none}.a{fill:#1757ac}.b{fill:#338ced}.c{fill:#9dc8f7}.d{fill:#cce3fd}.ta{fill:#fff}.tb,.tc,.td{fill:#191919}g:hover rect{stroke:#191919;stroke-width:1.5}
+@media(prefers-color-scheme:dark){body{background:#191919;color:#efefef}p{color:#9c9c9c}.d{fill:#0e3d7e}.c{fill:#1757ac}.b{fill:#338ced}.a{fill:#cce3fd}.ta,.tb{fill:#191919}.tc,.td{fill:#efefef}g:hover rect{stroke:#efefef}}"""
+    return """<!doctype html><meta charset="utf-8"><title>%s</title><style>%s</style><h1>%s</h1><p>%s Read it top down: each bar was called by the bar above it. Wide means slow, and the color stands out more the bigger the share. Hover for the full name.</p>
+<div class="plot"><svg viewBox="0 0 %d %d" width="%d">%s</svg></div>""" % (html.escape(title), css, html.escape(title), html.escape(note), W, depth * H + 4, W, "".join(out))
+
+
+def main():
+    argv = sys.argv[1:]
+    cmd = []
+    if "--" in argv:
+        i = argv.index("--")
+        argv, cmd = argv[:i], argv[i + 1:]
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("mode", choices=["pid", "run", "cpuprofile", "folded"])
+    ap.add_argument("what", nargs="?")
+    ap.add_argument("--seconds", type=int, default=30)
+    ap.add_argument("--rate", type=int, default=100)
+    ap.add_argument("--name", default=time.strftime("%Y%m%d-%H%M%S"))
+    ap.add_argument("--out", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "runs"))
+    a = ap.parse_args(argv)
+    os.makedirs(a.out, exist_ok=True)
+    if a.mode in ("pid", "run"):
+        if a.mode == "run" and not (cmd and (cmd[0].startswith("-") or os.path.isfile(cmd[0]))):
+            sys.exit("Which script? Put it after two dashes:  flame.py run -- script.py" if not cmd else "There is no script called " + os.path.basename(cmd[0]) + " here.")
+        raw = os.path.join(a.out, "flame-%s.folded" % a.name)
+        if os.path.exists(raw):                     # never let an old recording pass for a new one
+            os.remove(raw)
+        args = [spy(), "record", "--format", "raw", "--nonblocking", "--rate", str(a.rate), "--duration", str(a.seconds), "-o", raw]
+        r = subprocess.run(args + (["--pid", a.what] if a.mode == "pid" else ["--", sys.executable] + cmd), capture_output=True, text=True)
+        if r.returncode or not os.path.exists(raw):
+            sys.exit("py-spy could not read it: " + (r.stderr or r.stdout)[-500:])
+        stacks, note = read_folded(raw), "Python, %d looks a second." % a.rate
+        if a.mode == "run" and "Traceback (most recent call last)" in (r.stderr or ""):
+            note += " The program CRASHED while it was being watched, so this is only the part before the crash."
+            print("CAREFUL: the program crashed while it was being watched. This is only the part before the crash.\n")
+    elif a.mode == "cpuprofile":
+        stacks, note = read_cpuprofile(a.what), "Node or Chrome CPU profile, idle time left out."
+    else:
+        stacks, note = read_folded(a.what), ""
+    total = sum(stacks.values())
+    if not total:
+        sys.exit("No samples: the program was waiting the whole time, not working. It is slow because of what it WAITS for (disk, network, a lock), so time those calls instead.")
+    own, incl = collections.Counter(), collections.Counter()
+    for st, n in stacks.items():
+        own[st[-1]] += n
+        for f in set(st):
+            incl[f] += n
+    path = os.path.join(a.out, "flame-%s.html" % a.name)
+    # Only the name of the script. What follows it on the command line can be a password.
+    what = os.path.basename(cmd[0]) if cmd else ("program %s" % a.what if a.mode == "pid" else os.path.basename(str(a.what)))
+    open(path, "w", encoding="utf-8").write(draw(stacks, "Where the time goes: " + what, note))
+    print("RANKED CHECKLIST: time spent IN each line (own), and in it plus everything it calls (total)")
+    print("%7s %7s  %s" % ("own", "total", "where"))
+    for f, n in own.most_common(15):
+        print("%6.1f%% %6.1f%%  %s" % (100.0 * n / total, 100.0 * incl[f] / total, f[:150]))
+    print("\npicture: %s" % path)
+
+
+if __name__ == "__main__":
+    main()

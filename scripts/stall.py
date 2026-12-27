@@ -1,0 +1,32 @@
+"""STALL METER: does this computer freeze for a moment, and how badly?
+
+    python stall.py [seconds=20]
+
+Sleeps 4 ms over and over and prints, once a second: time, the worst lateness in ms, how many
+wake-ups were over 20 ms late, how many wake-ups there were. A healthy PC is 1 to 3 ms late at worst.
+One that feels frozen shows 50 ms and up. It runs as its own program on purpose: a recorder that
+also does other work fakes its own stalls.
+"""
+import ctypes
+import sys
+import time
+
+
+def main():
+    if sys.platform == "win32":
+        ctypes.windll.winmm.timeBeginPeriod(1)      # ask for a 1 ms clock; it ends with this program
+    end = time.time() + float(sys.argv[1] if len(sys.argv) > 1 else 20)
+    sec, worst, n, late20 = int(time.time()), 0.0, 0, 0
+    print("time,worst_late_ms,over_20ms,wakeups")
+    while time.time() < end:
+        t = time.perf_counter()
+        time.sleep(0.004)
+        late = (time.perf_counter() - t) * 1000 - 4
+        worst, n, late20 = max(worst, late), n + 1, late20 + (late > 20)
+        if int(time.time()) != sec:
+            print("%s,%.1f,%d,%d" % (time.strftime("%H:%M:%S"), worst, late20, n), flush=True)
+            sec, worst, n, late20 = int(time.time()), 0.0, 0, 0
+
+
+if __name__ == "__main__":
+    main()

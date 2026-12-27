@@ -1,0 +1,112 @@
+"""WHO KEEPS STARTING THIS, AND WHY? The drill-down for a program the heat map shows starting over and over.
+
+    python starts.py [--seconds 60] [--who TEXT] [--full]
+
+Looks about 60 times a second and lists every new program with the chain of who started whom. Windows
+hands old ids to new programs, so a parent only counts if it is older than its child. Reads only.
+
+Command lines carry passwords, so only the option names are shown (--token, never what follows it).
+--full shows the rest with known kinds of secrets hidden. That hiding is a net with holes: never paste
+--full output anywhere public.
+"""
+import argparse
+import collections
+import os
+import re
+import statistics
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import heatmap as H
+
+HIDE = [(re.compile(p, re.I), r) for p, r in (
+    (r"(://)[^/\s@\"']+@", r"\1[hidden]@"),                                             # https://name:password@host
+    (r"((?:proxy-)?authorization[\"'\s:=]+)[^\"'\r\n]+", r"\1[hidden]"),                 # the whole header, scheme and token
+    (r"([\w-]*(?:key|token|secret|passw\w*|pwd|bearer|cookie|credential\w*|auth|session\w*|signature)[\"'\s:=]+)[^\s\"']+", r"\1[hidden]"),
+    (r"(\bmysql\w*(?:\.exe)?\"?\s(?:.*?\s)?-p)[^\s\"']+", r"\1[hidden]"),                      # mysql -ppassword
+    (r"(\s(?:-d|-F|--data(?:-\w+)*|--form(?:-string)?)[\s=]*)(?:\"(?:\\\\\"|[^\"])*\"|'[^']*'|[^\s\"']+)", r"\1[hidden]"),     # curl -d what=ever
+    (r"(\s-u[\s\"'=]*)[^\s\"']+", r"\1[hidden]"),                                         # curl -u name:password
+    (r"\b(?:sk|pk|rk|ghp|gho|ghs|github_pat|glpat|xox[abeprs]|AKIA|ASIA|AIza|eyJ|hf|npm)[-_A-Za-z0-9.]{8,}", "[hidden]"),
+    (r"(?<![\w\\/.-])[A-Za-z0-9_+=-]{32,}(?![\w\\/.-])", "[hidden]"))]                    # any long random looking word
+
+
+def clean(text):
+    for pat, to in HIDE:
+        text = pat.sub(to, text)
+    return text
+
+
+# one dash and a whole word: only these are option names. Anything else can be a value glued to a letter (-psecret)
+WHOLE = {"-noprofile", "-nop", "-noninteractive", "-nologo", "-noexit", "-executionpolicy", "-ep", "-file", "-command", "-windowstyle", "-encodedcommand",
+         "-enc", "-sta", "-mta", "-inputformat", "-outputformat", "-version", "-jar"}
+
+
+def shown(cmd, full):
+    """What is safe to show of a command line."""
+    if full:
+        return re.sub(r"\s+", " ", clean(cmd))[:170]
+    words = H.words_of(cmd)[1:]
+    names, rest = [], 0
+    for w in words:
+        m = re.match(r"--[A-Za-z][\w-]*", w) or (re.match(r"-[A-Za-z]+$", w) if w.lower() in WHOLE else re.match(r"-[A-Za-z]", w))
+        if m:
+            names.append(m.group(0))
+        rest += not m or m.group(0) != w
+    return " ".join(names[:12]) + ("  (+%d words not shown)" % rest if rest else "") if words else ""
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--seconds", type=float, default=60)
+    ap.add_argument("--who", default="", help="only show programs whose name, script or parents contain this")
+    ap.add_argument("--full", action="store_true", help="show whole command lines, known kinds of secrets hidden")
+    a = ap.parse_args()
+    snap = H.snapshot()
+    known, kids = {}, {}                    # key -> (name, label, parent key)
+
+    def learn(k, v, ids):
+        if k not in known:
+            low = v[0].lower()
+            cmd = H.command_line(k[0]) if low in H.HOSTS and low != "conhost.exe" else ""
+            pk = ids.get(v[1])
+            pk = pk if pk and pk != k and pk[1] <= k[1] else None
+            known[k] = (v[0], H.label_of(v[0], cmd), pk, shown(cmd, a.full))
+        return known[k]
+    ids = {k[0]: k for k in snap}
+    for k, v in snap.items():
+        learn(k, v, ids)
+    t0 = time.time()
+    while time.time() - t0 < a.seconds:
+        time.sleep(0.008)
+        cur, now = H.snapshot(), time.time()
+        ids.update({k[0]: k for k in cur})  # a parent that just ended is still the parent
+        for k, v in cur.items():
+            if k in known and k not in kids:
+                continue
+            learn(k, v, ids)
+            kids[k] = (v[2], now)
+    dur = time.time() - t0
+    groups = collections.defaultdict(list)
+    for k, (cpu, last) in kids.items():
+        chain, p = [], known[k][2]
+        while p and p in known and len(chain) < 6:
+            chain.append(known[p][1])
+            p = known[p][2]
+        groups[(known[k][1], " < ".join(chain) or "(whoever started it is gone)")].append((k, cpu, last - (k[1] / 1e7 - H.EPOCH)))
+    print("%d programs started in %.0f s = %.0f a minute, %.2f cores spent by them" % (len(kids), dur, 60 * len(kids) / dur, sum(c for c, _ in kids.values()) / dur))
+    print("\n%9s %7s %8s  %s" % ("a minute", "cores", "life ms", "what  <  who started it  <  who started that"))
+    want = a.who.lower()
+    for (lab, chain), rs in sorted(groups.items(), key=lambda kv: -len(kv[1])):
+        if want and want not in (lab + " " + chain).lower():
+            continue
+        if not want and (len(rs) < 2 or lab == "conhost"):      # conhost only ever tags along
+            continue
+        print("%9.0f %7.3f %8.0f  %s  <  %s" % (60 * len(rs) / dur, sum(r[1] for r in rs) / dur, 1000 * statistics.median(max(r[2], 0) for r in rs), lab, chain))
+        cmd = known[rs[-1][0]][3]
+        if cmd:
+            print("%28s%s" % ("", cmd))
+
+
+if __name__ == "__main__":
+    main()
