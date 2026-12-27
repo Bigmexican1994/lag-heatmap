@@ -36,7 +36,7 @@ buys, deletes, deploys or writes to live data: watch the copy that is already ru
 | The whole PC, or nobody knows (Windows) | `python scripts/heatmap.py --seconds 90 --compare last` |
 | It gets slower the longer it stays on, and a restart "fixes" it (Windows) | Closed programs may be piling up. [zombie-alarm](https://github.com/Bigmexican1994/zombie-alarm) answers that in 3 seconds |
 | One Python program that is already running | `python scripts/flame.py pid <id>` (the heat map prints the busiest id) |
-| The heat map shows something starting over and over (Windows) | `python scripts/starts.py --seconds 60 --who <name>`: who starts it, and who started that. It shows option names only. `--full` shows more and can miss a secret, so never paste that anywhere |
+| The heat map shows something starting over and over (Windows) | `python scripts/starts.py --seconds 60 --who <name>`: who starts it, and who started that. It shows only words that start with a dash. Those are option names, but now and then one is a value. `--full` shows more and can miss a secret, so never paste that anywhere |
 | It feels frozen or jerky | `python scripts/stall.py 20`: healthy is 1 to 3 ms late, struggling is 50 and up |
 | One Python script | `python scripts/flame.py run -- script.py`. This runs it |
 | Node | `node --cpu-prof --cpu-prof-dir=<this skill's runs folder> app.js`, then `python scripts/flame.py cpuprofile <file>`. The raw profile holds whole paths and web addresses, so it stays in `runs/`: never leave it in a project, never share it |

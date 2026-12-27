@@ -70,7 +70,8 @@ def luck(b, a):
         off = [x - (total - 1) for x in r]                  # how far each rank is from the middle
         peak = max(0, total * sum(x ** 4 for x in off) / float(sum(x * x for x in off)) ** 2 - 3) / k
         p = min(1.0, 1.15 * (math.erfc(z / math.sqrt(2)) + peak * max(0, z ** 3 - 3 * z) / 12.0 * math.exp(-z * z / 2) * math.sqrt(2 / math.pi)))
-        return max(p, 0.003) if peak > 0.02 else p, lean / 2.0          # and for such readings nobody can trust it when it says less than that
+        # for such readings nobody can trust it when it says less than 0.3%, and with fewer than 8 on one side not even at 1%
+        return max(p, 0.01 if k < 8 else 0.003 if peak > 0.02 else 0.0), lean / 2.0
     ways = [1] + [0] * k                                    # one long number per group size: its digits say how many ways lead to each sum
     for x in small:
         for j in range(k, 0, -1):

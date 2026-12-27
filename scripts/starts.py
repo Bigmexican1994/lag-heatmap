@@ -6,7 +6,7 @@ Looks about 60 times a second and lists the programs that started more than once
 started whom. Those that started one single time are named in one line at the end, and --who shows any of them in full.
 Windows hands old ids to new programs, so a parent only counts if it is older than its child. Reads only.
 
-Command lines carry passwords, so only the option names are shown (--token, never what follows it).
+Command lines carry passwords, so only words that start with a dash are shown (--token, never what follows it).
 --full shows the rest with known kinds of secrets hidden. That hiding is a net with holes: never paste
 --full output anywhere public.
 """
@@ -82,6 +82,14 @@ def shown(cmd, full):
     return " ".join(names[:12]) + ("  (+%d word%s not shown)" % (rest, "s" * (rest > 1)) if rest else "") if words else ""
 
 
+def on_map(known, k, depth=0):
+    """The label that the heat map gives it: "x.py > git" for a git that x.py started."""
+    name, lab, up = known[k][:3]
+    if up in known and depth < 20 and name.lower() in H.HOSTS and lab.lower() == name.lower()[:-4]:
+        return on_map(known, up, depth + 1).split(" > ")[0] + " > " + lab
+    return lab
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--seconds", type=float, default=60)
@@ -124,14 +132,13 @@ def main():
         family.setdefault(first, []).append(k)
         fresh[k] = first
     for k, all_ in family.items():
-        cpu, last = sum(kids[x][0] for x in all_), kids[k][1]
+        cpu, last = sum(kids[x][0] for x in all_), max(kids[x][1] for x in all_)            # it can outlive the window that started it
         chain, p, names = [], known[k][2], [known[x][0] for x in all_]
         while p and p in known and len(chain) < 6:
             chain.append(known[p][1])
             names.append(known[p][0])
             p = known[p][2]
-        up, _, own = want.rpartition(" > ")             # the heat map says "x.py > git" for a git that x.py started
-        if want and want not in " ".join([known[k][1]] + chain + names).lower() and not (up and own in " ".join([known[k][1], names[0]]).lower() and up in " ".join(chain).lower()):
+        if want and want not in " ".join([known[k][1]] + chain + names).lower() and not (" > " in want and on_map(known, k).lower().endswith(want)):
             continue                                    # start by start: another cmd and another python can have the same label
         times[known[k][1]] += 1
         fits += len(all_)

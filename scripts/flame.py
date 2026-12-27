@@ -32,7 +32,11 @@ def spy():
 
 def read_folded(path):
     out = collections.Counter()
-    for line in open(path, encoding="utf-8", errors="replace"):
+    try:
+        lines = open(path, encoding="utf-8", errors="replace").readlines()
+    except (OSError, TypeError):
+        sys.exit("I cannot read %s. Give me a file with one stack per line:  a;b;c 12" % os.path.basename(path or "nothing"))
+    for line in lines:
         stack, _, n = line.rstrip().rpartition(" ")
         if stack and n.isdigit():
             out[tuple(stack.split(";"))] += int(n)
@@ -74,11 +78,14 @@ def tell_apart(frames):
 
 
 def read_cpuprofile(path):
-    p = json.load(open(path, encoding="utf-8"))
-    nodes = {n["id"]: n for n in p["nodes"]}
+    try:
+        p = json.load(open(path, encoding="utf-8"))
+        nodes = {n["id"]: n for n in p["nodes"]}
+    except (OSError, ValueError, TypeError, KeyError):
+        sys.exit("I cannot read %s as a profile. It has to be a .cpuprofile file from Node or Chrome." % os.path.basename(path or "nothing"))
     parent = {c: n["id"] for n in p["nodes"] for c in n.get("children", [])}
     spent, seen = collections.Counter(), collections.Counter(p.get("samples", []))
-    for sid, dt in zip(p.get("samples", []), p.get("timeDeltas", [])):
+    for sid, dt in zip(p.get("samples", []), p.get("timeDeltas") or [1] * len(seen and p["samples"])):        # no times in it? Then every look counts the same
         spent[sid] += max(dt, 0)
     out, known = collections.Counter(), tell_apart({k: n["callFrame"] for k, n in nodes.items()})
     for nid, us in spent.items():
@@ -92,7 +99,7 @@ def read_cpuprofile(path):
             if f["functionName"] != "(root)":
                 stack.append(("%s (%s, starts at %s)" if known[nid][2] else "%s (%s)%s") % known[nid])       # Node's own parts have no line
             nid = parent.get(nid)
-        if stack and not stack[-1].startswith(("(idle) (native", "(program) (native")):
+        if stack and not stack[-1].startswith("(idle) (native"):
             stack = tuple(reversed(stack))
             for t in ticks:                                 # the profile says which LINES the time went to
                 out[stack + ("line %d of %s (%s:%d)" % (t["line"], name, where, t["line"]),)] += us * t["ticks"] / every
@@ -163,8 +170,8 @@ def main():
         if r.returncode or not os.path.exists(raw):
             early = "Failed to get process executable name" in (r.stderr or "")
             told = r.stderr or r.stdout
-            for w in sorted(cmd[1:], key=len, reverse=True):            # what the script was given can be private
-                told = told.replace(w, "[hidden]") if len(w) > 2 else told
+            for w in sorted(cmd if cmd and cmd[0].startswith("-") else cmd[1:], key=len, reverse=True):      # what the script was given can be private
+                told = re.sub(r"(?<!\w)" + re.escape(w) + r"(?!\w)", "[hidden]", told) if w else told
             sys.exit("py-spy could not read it: " + told[-500:] + ("\nNow and then it looks before the program is ready, or after it ended. Look whether it still runs, then try again." if early else ""))
         stacks, note = read_folded(raw), "Python, %d looks a second." % a.rate
         if sum(stacks.values()):
@@ -175,7 +182,7 @@ def main():
             note += " The program CRASHED while it was being watched, so this is only the part before the crash."
             print("CAREFUL: the program crashed while it was being watched. This is only the part before the crash.\n")
     elif a.mode == "cpuprofile":
-        stacks, note = read_cpuprofile(a.what), "Node or Chrome CPU profile, idle time left out."
+        stacks, note = read_cpuprofile(a.what), "Node or Chrome CPU profile, idle time left out. (program) is the engine at work, outside of the scripts."
         if not any(st[-1].startswith("line ") for st in stacks):
             note += " It has no line by line detail, so it shows which FUNCTION is slow and where that function starts, not the slow line."
             print("NOTE: this profile has no line by line detail. It shows which FUNCTION is slow and where that function starts, not the slow line.\n")

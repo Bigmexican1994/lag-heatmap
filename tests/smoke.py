@@ -265,8 +265,27 @@ with tempfile.TemporaryDirectory() as T:
         said = "no error"
     except SystemExit as e:
         said = str(e)
-    flame.spy, flame.subprocess.run, sys.argv = keep
     check("flame: when the recorder fails, what the script was given is not repeated", "could not read it" in said and "[hidden]" in said and "Jane" not in said, said)
+    sys.argv = ["flame.py", "run", "--out", p("spy"), "--", "-cprint('Jane owes 500')", "ab"]
+    try:
+        flame.main()
+    except SystemExit as e:
+        said = str(e)
+    flame.spy, flame.subprocess.run, sys.argv = keep
+    check("flame: nor a short word, nor code that was typed in", "Jane" not in said and " ab" not in said and said.count("[hidden]") == 2, said)
+    frame = lambda i, name, url, kids=(): {"id": i, "callFrame": {"functionName": name, "url": url, "lineNumber": 3 if url else -1, "columnNumber": 0, "scriptId": "5" if url else "0"}, "children": list(kids)}
+    nodes = [frame(1, "(root)", "", (2, 3, 4)), frame(2, "(program)", ""), frame(3, "f", "file:///C:/a/x.js"), frame(4, "(idle)", "")]
+    json.dump({"nodes": nodes, "samples": [2, 3, 4], "timeDeltas": [9000, 1000, 50000]}, open(p("engine.cpuprofile"), "w"))
+    out = flame.read_cpuprofile(p("engine.cpuprofile"))
+    check("flame: the engine's own work counts, waiting does not", sum(out.values()) == 10000 and len(out) == 2, str(out))
+    json.dump({"nodes": nodes, "samples": [3] * 9 + [2] * 3}, open(p("no_times.cpuprofile"), "w"))
+    code, out = run("flame.py", "cpuprofile", p("no_times.cpuprofile"), "--out", T, "--name", "no_times")
+    check("flame: a profile without times counts its looks", code == 0 and "75.0%" in out, out)
+    open(p("broken.cpuprofile"), "w").write("{")
+    said = [run("flame.py", *x) for x in (("cpuprofile", p("not_there.cpuprofile")), ("cpuprofile", p("broken.cpuprofile")), ("cpuprofile",), ("folded", p("not_there.txt")), ("folded",))]
+    check("flame: a file that is missing or broken gets a plain answer, not a crash", all(c != 0 and "I cannot read" in o and "Traceback" not in o for c, o in said), str(said))
+    two = bench.luck([1.0, 1.0], [0.0] * 35900 + [1.0 + i for i in range(98)])
+    check("bench: two readings against 36,000 never win", two[0] >= 0.01, str(two))
     many = [[rng.gauss(m, 5) for _ in range(400)] for m in (100, 103)]
     t = time.time()
     k = bench.luck(*many)[0]
@@ -510,6 +529,21 @@ with tempfile.TemporaryDirectory() as T:
         git = [(50, 0, "python.exe", 1), (51, 5, "git.exe", 50), (52, 7, "git.exe", 50), (53, 8, "git.exe", 1)]
         got = ask_starts(git, {50: r"python C:\a\sync.py", 51: "git status", 52: "git status", 53: "git status"}, "--who", r"a\sync.py > git")
         check("starts: --who takes a name the way the heat map writes it", got.count("  git  <  ") == 1 and "\n2 of them have" in got, got)
+        git = [(50, 0, "python.exe", 1), (51, 5, "git.exe", 50), (52, 7, "python.exe", 50), (53, 8, "git.exe", 52), (54, 9, "git-remote.exe", 51)]
+        got = ask_starts(git, {50: r"python C:\a\sync.py", 51: "git status", 52: r"python C:\a\other.py", 53: "git status", 54: "git-remote x"}, "--who", r"a\sync.py > git")
+        check("starts: and only that one, not the git of another script below it, nor a helper of git", "\n1 of them have" in got, got)
+        turn, keep, said = [0], (heatmap.snapshot, heatmap.command_line, sys.argv), io.StringIO()
+        def pretend():
+            turn[0] += 1
+            rows = [((1, 1), ("explorer.exe", 0, 0.0, 1, 0))] + [((50, born), ("cmd.exe", 1, 0.0, 1, 0))] * (1 < turn[0] < 4) + [((51, born + 5), ("python.exe", 50, 0.0, 1, 0))] * (turn[0] > 1)
+            return dict(rows)
+        born = int((time.time() + heatmap.EPOCH) * 1e7)
+        heatmap.snapshot, heatmap.command_line, sys.argv = pretend, lambda pid: {50: r"cmd /c python C:\a\old.py", 51: r"python C:\a\old.py"}.get(pid, ""), ["starts.py", "--seconds", "1.5", "--who", "old.py"]
+        with contextlib.redirect_stdout(said):
+            starts.main()
+        heatmap.snapshot, heatmap.command_line, sys.argv = keep
+        lived = re.search(r"^ *\d+ +[\d.]+ +(\d+)  a", said.getvalue(), re.M)
+        check("starts: a script that outlives the window that started it is shown for as long as it ran", lived and int(lived.group(1)) > 1000, said.getvalue())
         turn[0], real_ = 0, (heatmap.snapshot, heatmap.command_line, sys.argv, time.sleep)
         def pretend():
             turn[0] += 1
