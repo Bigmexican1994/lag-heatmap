@@ -116,7 +116,7 @@ The last one turned into its own tool: [zombie-alarm](https://github.com/Bigmexi
 Everything. The scripts send nothing anywhere. Pictures and data go in `runs/`, and notes about your PC go in `references/my-pc.md`. Git ignores both.
 
 - Pictures show program names, script names and folder names. Look before you share one.
-- Command lines can hold passwords, so arguments are never put in a picture. `starts.py` shows option names only. `starts.py --full` hides the kinds of secrets it knows, and it can miss one.
+- Command lines can hold passwords, so arguments are never put in a picture. `starts.py` shows only words that start with a dash, because those are option names. `starts.py --full` hides the kinds of secrets it knows, and it can miss one.
 - `heatmap.py` never opens a game or an app. It opens script hosts such as python and powershell, only to read which script they run. `starts.py` also asks a few small helpers such as git and curl, to show their option names.
 
 ## Limits

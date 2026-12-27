@@ -233,6 +233,8 @@ def _command(text, depth, shell):
             continue
         if shell == "powershell" and not called and piece[words[0][1]] in "\"'":                   # a text in quotes is only printed, unless & or . stands before it
             break
+        if shell == "cmd" and re.match(r"@?echo\W", words[0][0], re.I):  # echo.text and echo:text only print it
+            break
         found = _named(words[0][0])
         host = re.split(r"[\\/]", words[0][0].lower())[-1]
         host = host[:-4] if host.endswith(".exe") else host
@@ -331,7 +333,9 @@ def watch(seconds, every, look):
         for k, v in cur.items():
             base = prev.get(k)
             lab = tag(k, v, cur, ids)
-            if base is None and k[1] / 1e7 - EPOCH > t0 - 1 and v[0].lower() != "conhost.exe":      # the console helper only tags along
+            boss = ids.get(v[1])                        # cmd /c python x.py is two programs, and one start of x.py
+            again = boss and boss != k and boss[1] <= k[1] and label.get(boss) == lab and cur[boss][0].lower() != v[0].lower()
+            if base is None and k[1] / 1e7 - EPOCH > t0 - 1 and v[0].lower() != "conhost.exe" and not again:      # the console helper only tags along
                 starts[lab] += 1
             d = v[2] - (base[2] if base else 0.0)
             if d > 0:

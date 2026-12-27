@@ -19,6 +19,7 @@ that sends, buys, deletes, deploys, or writes to a live database.
 import argparse
 import collections
 import hashlib
+import math
 import random
 import statistics as st
 import subprocess
@@ -68,8 +69,8 @@ def judge(b, a, unit, floor, rng):
     print("VERDICT: " + word + ("" if real else ". Take the change back out, or measure more runs."))
     if p < 0.01 and not agree:
         print("(the middle run and the rest of the runs point opposite ways, so neither side wins)")
-    if len(b) < 5 or len(a) < 5:
-        print("(under 5 runs a side the luck test cannot reach 1 in 100: use at least 8)")
+    if math.comb(len(b) + len(a), len(b)) < 200:            # so few ways to deal them out that even the best one is not rare
+        print("(with so few runs the luck test cannot reach 1 in 100: use at least 8 a side)")
     return word
 
 
@@ -86,7 +87,12 @@ def main():
     x = ap.parse_args()
     rng = random.Random(1)
     if x.numbers:
-        b, a = ([float(v) for v in open(f, encoding="utf-8-sig").read().split()] for f in x.numbers)
+        try:
+            b, a = ([float(v) for v in open(f, encoding="utf-8-sig").read().split()] for f in x.numbers)
+        except (OSError, ValueError) as e:
+            sys.exit("STOPPED: each file has to hold numbers and nothing else, one per line. " + str(e))
+        if not b or not a or not all(math.isfinite(v) for v in b + a):
+            sys.exit("STOPPED: a file is empty, or one of its readings is not a number (nan or inf). Leave that reading out, or measure again.")
         judge(b, a, x.unit if x.unit != "s" else "", x.floor, rng)
         return 0
     if not (x.before and x.after):

@@ -202,6 +202,12 @@ with tempfile.TemporaryDirectory() as T:
         open(p(f), "w").write(t)
     said = [re.search(r"VERDICT: ([A-Z ]+)", run("bench.py", "--numbers", p(b), p(a))[1]).group(1) for b, a in (("s1.txt", "s2.txt"), ("ms1.txt", "ms2.txt"))]
     check("bench: exactly 3% is not over 3%, in seconds and in milliseconds", said == ["NO REAL DIFFERENCE"] * 2, str(said))
+    for f, t in (("nan.txt", "1 2 nan 3"), ("empty.txt", ""), ("word.txt", "1 two 3"), ("four.txt", "100 " * 4), ("ten.txt", "50 " * 10)):
+        open(p(f), "w").write(t)
+    said = [run("bench.py", "--numbers", p(f), p("ones.txt")) for f in ("nan.txt", "empty.txt", "word.txt")]
+    check("bench: a reading that is no number is refused", all(c != 0 and "STOPPED" in o and "Traceback" not in o for c, o in said), str(said))
+    code, out = run("bench.py", "--numbers", p("four.txt"), p("ten.txt"))
+    check("bench: four against ten can be told, and it does not say the opposite", "VERDICT: FASTER" in out and "cannot reach" not in out, out)
     for b, a, word in (("ones.txt", "zeros.txt", "FASTER"), ("zeros.txt", "ones.txt", "SLOWER"), ("zeros.txt", "zeros.txt", "NO REAL DIFFERENCE")):
         code, out = run("bench.py", "--numbers", p(b), p(a), "--unit", "cores")
         check("bench: %s to %s is %s, and never so many times as fast" % (b[:-4], a[:-4], word), code == 0 and "VERDICT: " + word in out and "x, 95" not in out, out)
@@ -256,6 +262,7 @@ with tempfile.TemporaryDirectory() as T:
                   ("powershell.exe", r"powershell -c $ErrorActionPreference = 'Stop'; & 'C:\my jobs\z.ps1'", r"my jobs\z.ps1"),
                   ("cmd.exe", r'cmd /c start /min "SECRET1.py" C:\a\new.py', r"a\new.py"), ("cmd.exe", r'cmd /c start /wait /d C:\x "SECRET1.py" C:\a\new.py', r"a\new.py"),
                   ("powershell.exe", r"powershell -c $x = first.ps1; .\SECRET1.ps1", "powershell"),
+                  ("cmd.exe", "cmd /c echo.SECRET1.py", "cmd"), ("cmd.exe", "cmd /c echo:SECRET1.py", "cmd"),
                   ("cmd.exe", "cmd /c python -m unittest SECRET1", "python -m unittest"), ("powershell.exe", "powershell -c \"'SECRET1 notes.ps1'\"", "powershell")]
         got = [heatmap.label_of(n, c) for n, c, _ in shells]
         check("heatmap: every shell is read by its own rules", got == [w for _, _, w in shells], str(got))
@@ -297,6 +304,8 @@ with tempfile.TemporaryDirectory() as T:
             check("heatmap: sees programs starting over and over", re.search(r"STARTED MOST.*planted_starter\.py", out) is not None, out)
             check("heatmap: writes the picture and the data", os.path.exists(p("heatmap-h1.html")) and os.path.exists(p("heatmap-h1.json")), out)
             code, out = run("starts.py", "--seconds", "5", "--who", "planted_starter")
+            code, found = run("starts.py", "--seconds", "4", "--who", "cmd.exe")
+            check("starts: --who finds a program by its own name, too", re.search(r"< +\S*planted_starter\.py", found) is not None, found)
             check("starts: says who keeps starting them", re.search(r"cmd +< +\S*planted_starter\.py", out) is not None, out)
         finally:
             for k in kids:
@@ -313,6 +322,14 @@ with tempfile.TemporaryDirectory() as T:
         top = heatmap.watch(1, 1, 0.1)["top_pid"]
         heatmap.snapshot, heatmap.command_line = real
         check("heatmap: only a program that still runs keeps its id", top[r"a\new.py"][0] == 42 and top[r"a\old.py"][0] == 0, str(top))
+        looks[0], born, cmds = 0, int((time.time() + heatmap.EPOCH) * 1e7), {50: r"cmd /c python C:\a\old.py", 51: r"python C:\a\old.py"}
+        def pretend():
+            looks[0] += 1
+            return dict([((1, 1), ("explorer.exe", 0, 0.0, 1, 0))] + [((50, born), ("cmd.exe", 1, 0.0, 1, 0)), ((51, born + 5), ("python.exe", 50, 0.1, 1, 0)), ((52, born + 6), ("conhost.exe", 50, 0.0, 1, 0))] * (looks[0] > 3))
+        heatmap.snapshot, heatmap.command_line = pretend, lambda pid: cmds.get(pid, "")
+        seen = heatmap.watch(1, 1, 0.1)["starts"]
+        heatmap.snapshot, heatmap.command_line = real
+        check("heatmap: a script behind cmd /c is one start, not two or three", seen == {r"a\old.py": 1}, str(seen))
         old = json.load(open(p("heatmap-h1.json"), encoding="utf-8"))
         json.dump(old, open(p("heatmap-h3.json"), "w", encoding="utf-8"))
         code, out = run("heatmap.py", "--seconds", "8", "--out", T, "--name", "h3", "--compare", p("heatmap-h3.json"))

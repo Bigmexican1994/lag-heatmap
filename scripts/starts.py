@@ -123,7 +123,7 @@ def main():
     print("\n%9s %7s %8s  %s" % ("a minute", "cores", "life ms", "what  <  who started it  <  who started that"))
     want = a.who.lower()
     for (lab, chain), rs in sorted(groups.items(), key=lambda kv: -len(kv[1])):
-        if want and want not in (lab + " " + chain).lower():
+        if want and want not in " ".join([lab, chain] + [known[r[0]][0] for r in rs]).lower():
             continue
         if not want and (len(rs) < 2 or lab == "conhost"):      # conhost only ever tags along
             continue
