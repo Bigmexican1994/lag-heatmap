@@ -4,8 +4,8 @@
 
 Sleeps 4 ms over and over and prints, once a second: time, the worst lateness in ms, how many
 wake-ups were over 20 ms late, how many wake-ups there were. A healthy PC is 1 to 3 ms late at worst.
-One that feels frozen shows 50 ms and up. A freeze of a second or more leaves seconds out: it stands in
-the line before the gap, with its full length. It runs as its own program on purpose: a recorder that
+One that feels frozen shows 50 ms and up. A long freeze leaves seconds out: it stands in the line
+before the gap, with its full length. It runs as its own program on purpose: a recorder that
 also does other work fakes its own stalls.
 """
 import argparse

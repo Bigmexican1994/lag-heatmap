@@ -94,7 +94,8 @@ def words_of(cmd):
 
 def _words(text, single=False):
     """[(word, where it starts)]. single: 'single quotes' count too, as they do inside PowerShell and bash.
-    A quote can start in the middle of a word: --note="two words" is one word."""
+    A quote can start in the middle of a word: --note="two words" is one word. When a quote never ends, nobody knows
+    where its word stops. So that word gets a " in it, and then it is never taken for a name."""
     out, word, at, quote, i = [], [], None, "", 0
     while i < len(text):
         ch = text[i]
@@ -122,13 +123,24 @@ def _words(text, single=False):
             word.append(ch)
         i += 1
     if at is not None:
-        out.append(("".join(word), at))
+        out.append(("".join(word) + '"' * bool(quote), at))
     return out
 
 
 # what may stand between "start" and the program it starts. The second set is followed by a value
 START = {"/min", "/max", "/b", "/i", "/w", "/wait", "/low", "/normal", "/high", "/realtime", "/abovenormal", "/belownormal", "/shared", "/separate"}
 START_VALUE = {"/d", "/node", "/affinity", "/machine"}
+
+
+def _is_file(path):
+    """Only a full path on a disk of this PC is ever looked up. Windows would send any other one to a server, with all the words in it."""
+    if not re.match(r"[A-Za-z]:[\\/]", path):
+        return False
+    try:
+        kind = ctypes.WinDLL("kernel32").GetDriveTypeW(path[:2] + "\\")
+    except (OSError, AttributeError):
+        return False
+    return kind in (2, 3, 6) and os.path.isfile(path)                   # a stick, a disk, a disk in memory. 4 is a network drive
 
 
 def _named(w):
@@ -172,7 +184,7 @@ def _script_in(host, args, depth=0, single=False):
             if low[:2] in ("/c", "/k"):
                 line = args[at + 2:].strip()
                 last = line.rfind('"')
-                if line[:1] == '"' and last and not (line.count('"') == 2 and os.path.isfile(line[1:last])):
+                if line[:1] == '"' and last and not (line.count('"') == 2 and _is_file(line[1:last])):
                     line = line[1:last] + line[last + 1:]               # cmd's own rule: the first and the last quote go, unless they hold one path
                 return _command(line, depth, host)
         elif host == "powershell":
@@ -211,7 +223,7 @@ def _command(text, depth, shell):
     shell: cmd, powershell or bash. For cmd a ; only separates words, for the other two it starts a new command."""
     if depth > 4:
         return ""
-    if " " in text.strip() and os.path.isfile(text.strip()):            # one path with spaces in it. Only the disk can tell that from a command and its words
+    if " " in text.strip() and _is_file(text.strip()):            # one path with spaces in it. Only the disk can tell that from a command and its words
         return _named(text.strip())
     pieces, quote, skip = [["", False]], "", False
     for k, ch in enumerate(text):
@@ -347,7 +359,7 @@ def watch(seconds, every, look):
             w = cut[0][i][0] if host == "bash" else cut[0][i][0].lower()
             if re.fullmatch(r"-[a-z]*c[a-z]*", w) if host == "bash" else not w.startswith("-") or w == "-c" or "-command".startswith(w) and len(w) > 2:
                 break
-            if w in FILE or not w.startswith("-"):
+            if host == "powershell" and w in FILE or not w.startswith("-"):
                 return False                            # it runs a script file itself, so this one was started by that script
             i += 2 if w in VALUE[host] else 1
         return told in own or bool(re.search(r"[%$!]", own))          # %MODE% reads different by the time it is handed on
@@ -490,12 +502,24 @@ def main():
     a = ap.parse_args()
     if not all(0 < x < 1e6 for x in (a.seconds, a.every, a.look, a.top)):
         ap.error("--seconds, --every, --look and --top have to be more than zero")
-    before = a.compare
+    def saved(f):
+        """An earlier recording, or nothing when the file is empty, cut off or something else."""
+        try:
+            with open(f, encoding="utf-8") as g:
+                d = json.load(g)
+            return d if all(k in d for k in ("when", "seconds", "machine", "cores", "mem")) else None
+        except (OSError, ValueError, TypeError):
+            return None
+    before, others = a.compare, 0
     if before == "last":                            # the newest run of about the same length, or none
         past = sorted((os.path.join(a.out, f) for f in (os.listdir(a.out) if os.path.isdir(a.out) else []) if f.startswith("heatmap-") and f.endswith(".json")), key=os.path.getmtime)
-        past = [f for f in past if 0.6 <= json.load(open(f, encoding="utf-8"))["seconds"] / a.seconds <= 1.7]
+        past = [(f, d) for f, d in ((f, saved(f)) for f in past) if d]
+        others = len(past)
+        past = [f for f, d in past if 0.6 <= d["seconds"] / a.seconds <= 1.7]
         before = past[-1] if past else None
-    old = json.load(open(before, encoding="utf-8")) if before else None         # read it now: this run may write over it
+    old = saved(before) if before else None                                     # read it now: this run may write over it
+    if before and not old:
+        sys.exit("STOPPED: I cannot read %s. It has to be a heatmap-*.json that this script wrote." % before)
     k32.GetCurrentProcess.restype = ctypes.c_void_p
     k32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
     k32.SetPriorityClass(k32.GetCurrentProcess(), 0x4000)       # below normal: never compete with a game
@@ -521,7 +545,7 @@ def main():
     if before:
         compare(d, old)
     elif a.compare:
-        print("\nNo earlier run to compare with. This one is the first.")
+        print("\nNothing to compare with: " + ("no earlier run took about as long as this one. Use the same --seconds, or name the file." if others else "there is no earlier run in %s." % a.out))
     print("\npicture: %s.html" % base)
 
 

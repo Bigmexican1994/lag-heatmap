@@ -3,7 +3,7 @@
     python starts.py [--seconds 60] [--who TEXT] [--full]
 
 Looks about 60 times a second and lists the programs that started more than once, with the chain of who
-started whom. Those that started once are named in one line at the end, and --who shows any of them in full.
+started whom. Those that started one single time are named in one line at the end, and --who shows any of them in full.
 Windows hands old ids to new programs, so a parent only counts if it is older than its child. Reads only.
 
 Command lines carry passwords, so only the option names are shown (--token, never what follows it).
@@ -115,7 +115,7 @@ def main():
             learn(k, v, ids)
             kids[k] = (v[2], now)
     dur = time.time() - t0
-    groups = collections.defaultdict(list)
+    groups, times = collections.defaultdict(list), collections.Counter()
     want = a.who.lower()
     for k, (cpu, last) in kids.items():
         chain, p, names = [], known[k][2], [known[k][0]]
@@ -125,21 +125,25 @@ def main():
             p = known[p][2]
         if want and want not in " ".join([known[k][1]] + chain + names).lower():
             continue                                    # program by program: cmd and the python behind it can have the same label
+        times[known[k][1]] += 1
         groups[(known[k][1], " < ".join(chain) or "(whoever started it is gone)")].append((k, cpu, last - (k[1] / 1e7 - H.EPOCH)))
     print("%d programs started in %.0f s = %.0f a minute, %.2f cores spent by them" % (len(kids), dur, 60 * len(kids) / dur, sum(c for c, _ in kids.values()) / dur))
+    if want:
+        print("%d of them have \"%s\" in their name, their script or in who started them%s" % (sum(times.values()), a.who, "" if times else ". Nothing to show"))
+        if not times:
+            return
     print("\n%9s %7s %8s  %s" % ("a minute", "cores", "life ms", "what  <  who started it  <  who started that"))
     for (lab, chain), rs in sorted(groups.items(), key=lambda kv: -len(kv[1])):
-        if not want and (len(rs) < 2 or lab == "conhost"):      # conhost only ever tags along
+        if not want and (times[lab] < 2 or lab == "conhost"):   # conhost only ever tags along
             continue
         print("%9.0f %7.3f %8.0f  %s  <  %s" % (60 * len(rs) / dur, sum(r[1] for r in rs) / dur, 1000 * statistics.median(max(r[2], 0) for r in rs), lab, chain))
         cmd = known[rs[-1][0]][3]
         if cmd:
             print("%28s%s" % ("", cmd))
     if not want:
-        once = collections.Counter(lab for (lab, _), rs in groups.items() if len(rs) < 2 and lab != "conhost")
-        tags = sum(len(rs) for (lab, _), rs in groups.items() if lab == "conhost")
+        once, tags = sorted(k for k, n in times.items() if n == 1 and k != "conhost"), times["conhost"]
         if once:
-            print("\nstarted once: " + ", ".join(k + (" (by %d different ones)" % n if n > 1 else "") for k, n in sorted(once.items())) + "\nTo see who started one of them:  --who NAME")
+            print("\nstarted once: " + ", ".join(once) + "\nTo see who started one of them:  --who NAME")
         if tags:
             print("\nleft out: conhost, %d time%s. It only comes along with the others" % (tags, "s" * (tags > 1)))
 

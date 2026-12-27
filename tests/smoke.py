@@ -245,6 +245,14 @@ with tempfile.TemporaryDirectory() as T:
         off.append((exact, bench.luck(b, a)[0]))
         bench.COUNT = most
     check("bench: with hundreds of readings the bell curve is never the more lenient one", len({e for e, _ in off}) > 25 and all(k >= e * 0.97 for e, k in off if 0.001 < e < 0.2), str(off))
+    off = []
+    for n, late in [(8, 0.5), (10, 0.4), (10, 0.3), (20, 0.25), (5, 0.6)] * 6:          # few readings against many, and nearly all of them the same
+        b, a, most = [16.0 + 17 * (rng.random() < late) for _ in range(n)], [16.0 + 17 * (rng.random() < 0.03) for _ in range(300)], bench.COUNT
+        exact = bench.luck(b, a)[0]
+        bench.COUNT = 0
+        off.append((exact, bench.luck(b, a)[0]))
+        bench.COUNT = most
+    check("bench: nor with ten readings against hundreds", len({e for e, _ in off}) > 8 and all(k >= e * 0.97 for e, k in off if e < 0.2), str(off))
     many = [[rng.gauss(m, 5) for _ in range(400)] for m in (100, 103)]
     t = time.time()
     k = bench.luck(*many)[0]
@@ -426,6 +434,20 @@ with tempfile.TemporaryDirectory() as T:
                    "powershell -Command \"'C:\\a\\lint.cmd --project Demo input.py'\"", "bash -c \"'lint.sh --project Demo input.py'\"", "cmd /c it's & C:\\a\\x.cmd it's Demo input.py")
         said = [heatmap.label_of(c.split()[0] + ".exe", c) for c in private]
         check("heatmap: an apostrophe in a path does not let the words behind it into the name", said[:2] == ["O'Brien\\lint.cmd"] * 2 and not any("Demo" in x or "input" in x for x in said), str(said))
+        private = ('python "C:\\a\\runner --project Demo input.py', 'node "runner --project Demo input.js', "bash -c \"sh 'runner --project Demo input.sh\"")
+        said = [heatmap.label_of(c.split()[0] + ".exe", c) for c in private]
+        check("heatmap: a quote that never ends does not either", said == ["python", "node", "bash"], str(said))
+        asked, real_ = [], os.path.isfile
+        os.path.isfile = lambda f: asked.append(f) or real_(f)
+        for c in (r'cmd /c "\\server\share\run --token SECRET1"', r"powershell -Command \\server\share\run --token SECRET1", r'cmd /c "//server/share/run --token SECRET1"', r"cmd /c run --token SECRET1"):
+            heatmap.label_of(c.split()[0] + ".exe", c)
+        os.path.isfile = real_
+        check("heatmap: a command line is never looked up on a server", not asked, str(asked))
+        os.makedirs(p("two words"), exist_ok=True)
+        open(p("two words/my job.cmd"), "w").close()
+        check("heatmap: a real file with spaces in its name still has its name", heatmap.label_of("cmd.exe", 'cmd /c "%s"' % p("two words\\my job.cmd")) == "two words\\my job.cmd", heatmap.label_of("cmd.exe", 'cmd /c "%s"' % p("two words\\my job.cmd")))
+        seen = world([(50, 0, "bash.exe", 1), (51, 5, "python.exe", 50)], {50: 'bash -f -c "python C:/a/old.py"', 51: "python C:/a/old.py"})
+        check("heatmap: bash -f -c is one start", seen == {r"a\old.py": 1}, str(seen))
         seen = world([(50, 0, "powershell.exe", 1), (51, 5, "python.exe", 50)], {50: r"powershell -NoProfile -Command python C:\a\old.py -f data.csv", 51: r"python C:\a\old.py -f data.csv"})
         check("heatmap: an option of the script is not an option of PowerShell", seen == {r"a\old.py": 1}, str(seen))
         seen = world([(50, 0, "bash.exe", 1), (51, 5, "bash.exe", 50)], {50: r"bash C:/a/old.sh C:/a/old.sh -c", 51: r"bash C:/a/old.sh -c"})
@@ -457,18 +479,30 @@ with tempfile.TemporaryDirectory() as T:
         turn[0], real_ = 0, (heatmap.snapshot, heatmap.command_line, sys.argv, time.sleep)
         def pretend():
             turn[0] += 1
-            new = [((51, born + 5), ("alone.exe", 1, 0.0, 1, 0)), ((52, born + 6), ("conhost.exe", 51, 0.0, 1, 0)), ((53, born + 7), ("twice.exe", 1, 0.0, 1, 0)), ((54, born + 8), ("twice.exe", 1, 0.0, 1, 0))]
+            new = [((60, born + 9), ("shell.exe", 1, 0.0, 1, 0)), ((61, born + 10), ("both.exe", 60, 0.0, 1, 0)), ((62, born + 11), ("both.exe", 1, 0.0, 1, 0)), ((51, born + 5), ("alone.exe", 1, 0.0, 1, 0)), ((52, born + 6), ("conhost.exe", 51, 0.0, 1, 0)), ((53, born + 7), ("twice.exe", 1, 0.0, 1, 0)), ((54, born + 8), ("twice.exe", 1, 0.0, 1, 0))]
             return dict([((1, 1), ("explorer.exe", 0, 0.0, 1, 0))] + new * (turn[0] > 1))
         heatmap.snapshot, heatmap.command_line = pretend, lambda pid: ""
-        sys.argv, said = ["starts.py", "--seconds", "0.2"], io.StringIO()
+        sys.argv, said, none = ["starts.py", "--seconds", "0.2"], io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(said):
             starts.main()
+        turn[0], sys.argv = 0, ["starts.py", "--seconds", "0.2", "--who", "nobody"]
+        with contextlib.redirect_stdout(none):
+            starts.main()
         heatmap.snapshot, heatmap.command_line, sys.argv, _ = real_
-        check("starts: a program that started once is named, too", "started once: alone\n" in said.getvalue() and "conhost, 1 time." in said.getvalue() and re.search(r"twice +< +explorer", said.getvalue()) is not None, said.getvalue())
+        check("starts: a program that started once is named, too", "started once: alone, shell\n" in said.getvalue() and "conhost, 1 time." in said.getvalue() and re.search(r"twice +< +explorer", said.getvalue()) is not None, said.getvalue())
+        check("starts: two starts by two different programs are not \"once\"", len(re.findall(r"  both  <  ", said.getvalue())) == 2, said.getvalue())
+        check("starts: --who that fits nothing says so", '0 of them have "nobody"' in none.getvalue() and "a minute " not in none.getvalue(), none.getvalue())
         half = heatmap.page({"cores": {"x": 1.0}, "cols": 4, "rows": {"x": [1, 1, 1, 1]}, "seconds": 2.0, "procs": 1, "mem": {}, "starts": {}}, heatmap.machine(), 5, "t")
         check("heatmap: half a second is not shown as 0", "0.5 to 1 s" in half and "0 to 0 s" not in half, "")
         old = json.load(open(p("heatmap-h1.json"), encoding="utf-8"))
         json.dump(old, open(p("heatmap-h3.json"), "w", encoding="utf-8"))
+        os.makedirs(p("runs"))
+        first = run("heatmap.py", "--seconds", "1", "--out", p("runs"), "--name", "a", "--compare", "last")
+        open(p("runs/heatmap-empty.json"), "w").close()
+        other = run("heatmap.py", "--seconds", "3", "--out", p("runs"), "--name", "b", "--compare", "last")
+        broken = run("heatmap.py", "--seconds", "1", "--out", p("runs"), "--name", "c", "--compare", p("runs/heatmap-empty.json"))
+        check("heatmap: --compare last says why there is nothing to compare with, and an empty recording is no crash",
+              first[0] == 0 and "there is no earlier run" in first[1] and other[0] == 0 and "about as long" in other[1] and broken[0] != 0 and "STOPPED" in broken[1] and "Traceback" not in first[1] + other[1] + broken[1], str((first, other, broken)))
         code, out = run("heatmap.py", "--seconds", "8", "--out", T, "--name", "h3", "--compare", p("heatmap-h3.json"))
         check("heatmap: comparing with a run of the same name still compares", re.search(r"planted_busy\.py -", out) is not None, out)
     else:
