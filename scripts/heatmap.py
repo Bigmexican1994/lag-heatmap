@@ -177,7 +177,7 @@ def _script_in(host, args, depth=0):
                 return _named(w)
         elif host == "python" and w == "-m":
             return "python -m " + words[i + 1][0] if rest and re.fullmatch(r"[\w.]+", words[i + 1][0]) else ""
-        elif host == "python" and w.startswith("-c") or host == "node" and w in ("-e", "--eval", "-p", "--print", "-pe"):
+        elif host == "python" and w.startswith("-c") or host == "node" and re.match(r"-[ep]|--(eval|print|run)(=|$)", w):
             return ""                                                   # code typed on the command line has no name
         elif host == "bash" and re.fullmatch(r"-[a-z]*c[a-z]*", w):
             return _command(words[i + 1][0], depth) if rest else ""

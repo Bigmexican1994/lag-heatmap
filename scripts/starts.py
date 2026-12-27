@@ -42,20 +42,40 @@ WHOLE = {"-noprofile", "-nop", "-noninteractive", "-nologo", "-noexit", "-execut
          "-enc", "-sta", "-mta", "-inputformat", "-outputformat", "-version", "-jar"}
 
 
+# Options that are never followed by a value. After any OTHER one the next word may be its value, even when it looks like an option itself
+# (curl --data --secret), so then it is not shown. These lists only make the answer longer. A missing one never shows a secret.
+FLAG = {"git": "--oneline --porcelain --short --show-toplevel --abbrev-ref --is-inside-work-tree --is-inside-git-dir --git-common-dir --absolute-git-dir --cached --staged --name-only"
+               " --name-status --stat --numstat --all --verify --quiet --verbose --bare --paginate --literal-pathspecs --others --exclude-standard --prune --tags",
+        "curl": "--silent --show-error --location --fail --insecure --verbose --head --include --compressed --globoff --http1.1 --http2 --ipv4 --ipv6",
+        "node": "--inspect --inspect-brk --watch --test --enable-source-maps --expose-gc --interactive --preserve-symlinks --cpu-prof --heap-prof --prof",
+        "python": "-u -B -E -I -O -OO -P -q -s -S -v -b -d -i",
+        "powershell": "-noprofile -nop -noninteractive -nologo -noexit -sta -mta",
+        "bash": "-l -i -x -e -u --login --norc --noprofile --posix"}
+
+
 def shown(cmd, full):
     """What is safe to show of a command line."""
     if full:
         return re.sub(r"\s+", " ", clean(cmd))[:170]
-    words = [w for w, _ in H._words(cmd, True)[1:]]     # one word per value, or a word inside it could pass for an option
-    sure = {w for w, _ in H._words(cmd)}                # programs do not agree on 'single quotes', so it has to be a word both ways
-    names, rest = [], 0
-    for w in words:
-        if w not in sure:
-            rest += 1
+    words = H._words(cmd, True)                         # one word per value, or a word inside it could pass for an option
+    sure = set(H._words(cmd))                           # programs do not agree on 'single quotes', so it has to be a word both ways
+    host = re.sub(r"\.exe$|[\d.]+$", "", re.split(r"[/\\]", words[0][0].lower())[-1]) if words else ""
+    flags = set(FLAG.get({"pythonw": "python", "pwsh": "powershell", "sh": "bash"}.get(host, host), "").split())
+    names, rest, value = [], 0, False                   # value: this word may belong to the option before it
+    words = words[1:]
+    for k, (w, at) in enumerate(words):
+        if value or (w, at) not in sure or cmd[at:at + 1] in "\"'":
+            rest, value = rest + 1, False
             continue
-        m =re.match(r"--[A-Za-z][\w-]*(?==|$)", w) or (re.match(r"-[A-Za-z]+$", w) if w.lower() in WHOLE else re.match(r"-[A-Za-z]", w))
+        if w == "--":                                   # nothing after this is an option
+            rest += len(words) - k
+            break
+        if not w.startswith("-") and host != "git":
+            flags = set()                               # from here on they are the script's own options, and nobody knows those
+        m = re.match(r"--[A-Za-z][\w-]*(?==|$)", w) or (re.match(r"-[A-Za-z]+$", w) if w.lower() in WHOLE else re.match(r"-[A-Za-z]", w))
         if m:
             names.append(m.group(0))
+            value = "=" not in w and w.lower() not in flags and not w.startswith("--no-")
         rest += not m or m.group(0) != w
     return " ".join(names[:12]) + ("  (+%d words not shown)" % rest if rest else "") if words else ""
 

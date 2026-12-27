@@ -46,7 +46,8 @@ buys, deletes, deploys or writes to live data: watch the copy that is already ru
 
 Watch while the slowness is happening. A quiet minute explains nothing.
 
-If `flame.py` finds no samples, the program is waiting, not working. Time what it waits on (disk, network, a lock, another
+If `flame.py` finds no samples, that alone does not say why: the program may be waiting, may have ended too soon, or the recorder
+missed it. If it runs long and uses almost no processor time, it is waiting. Then time what it waits on (disk, network, a lock, another
 program) instead. It needs `py-spy` for Python programs: ask before installing it.
 
 ## Step 2. Rank

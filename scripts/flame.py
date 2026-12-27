@@ -41,7 +41,7 @@ def read_folded(path):
 
 def file_of(url):
     """Only the name of the script. The rest of a web address can hold a name, a password or a token, and so
-    can its last part (/reset/<token>), so from the web only a real script or page name is copied."""
+    can its last part (/reset/<token>, /reset/jane@home.html), so from the web only the name of a script is copied."""
     if not url:
         return "native"
     if url.split(":", 1)[0] in ("data", "blob", "javascript"):
@@ -49,7 +49,7 @@ def file_of(url):
     path = re.sub(r"^[A-Za-z][\w+.-]*://[^/?#]*", "", re.split(r"[?#]", url)[0])
     last = re.split(r"[/\\]", path.rstrip("/"))[-1]
     here = re.match(r"file:|node:|[a-z]:[\\/]", url, re.I)      # a file on this computer. Anything else can be an address
-    return "page" if not last or not here and not re.fullmatch(r"[\w.@+-]{1,80}\.(?:[mc]?[jt]s|[jt]sx|vue|svelte|html?|css|wasm|php|aspx?)", last, re.I) else last
+    return "page" if not last or not here and not re.fullmatch(r"[\w.+-]{1,80}\.(?:[mc]?[jt]s|[jt]sx|vue|svelte|css|wasm)", last, re.I) else last
 
 
 def read_cpuprofile(path):
@@ -153,15 +153,16 @@ def main():
         stacks, note = read_folded(a.what), ""
     total = sum(stacks.values())
     if not total:
-        sys.exit("No samples: the program was waiting the whole time, not working. It is slow because of what it WAITS for (disk, network, a lock), so time those calls instead.")
+        sys.exit("No samples: nobody saw the program working. That does not say why. Maybe it was waiting (disk, network, a lock), maybe it was over too soon, "
+                 "maybe the recorder missed it. If it runs long and uses almost no processor time, it is waiting: then time those calls instead.")
     own, incl = collections.Counter(), collections.Counter()
     for st, n in stacks.items():
         own[st[-1]] += n
         for f in set(st):
             incl[f] += n
     path = os.path.join(a.out, "flame-%s.html" % a.name)
-    # Only the name of the script. What follows it on the command line can be a password.
-    what = os.path.basename(cmd[0]) if cmd else ("program %s" % a.what if a.mode == "pid" else os.path.basename(str(a.what)))
+    # Only the name of the script. What follows it on the command line can be a password, and -c is followed by whole programs.
+    what = (os.path.basename(cmd[0]) if os.path.isfile(cmd[0]) else "a Python command") if cmd else ("program %s" % a.what if a.mode == "pid" else os.path.basename(str(a.what)))
     open(path, "w", encoding="utf-8").write(draw(stacks, "Where the time goes: " + what, note))
     print("RANKED CHECKLIST: time spent IN each line (own), and in it plus everything it calls (total)")
     print("%7s %7s  %s" % ("own", "total", "where"))

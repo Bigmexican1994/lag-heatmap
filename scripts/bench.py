@@ -17,6 +17,7 @@ BOTH COMMANDS RUN MANY TIMES (n + 1 each). Only give it commands that are safe t
 that sends, buys, deletes, deploys, or writes to a live database.
 """
 import argparse
+import collections
 import hashlib
 import random
 import statistics as st
@@ -89,11 +90,11 @@ def main():
     if not (x.before and x.after):
         ap.error("give --before and --after, or --numbers")
     cmds, times, outs = {"b": x.before, "a": x.after}, {"b": [], "a": []}, {"b": set(), "a": set()}
-    printed, errs = False, {"b": set(), "a": set()}
+    printed, errs = False, {"b": collections.Counter(), "a": collections.Counter()}      # what each run wrote there, and how often
     for turn in range(x.n + 1):
         for k in rng.sample("ba", 2):
             t, code, h, size, e = once(cmds[k])
-            errs[k].add(e)
+            errs[k][e] += 1
             if code:
                 sys.exit("STOPPED: the %s command failed with exit code %d. A fast failure is not a speedup." % ("before" if k == "b" else "after", code))
             outs[k].add(h)                                  # every answer counts, the first one too
@@ -107,8 +108,8 @@ def main():
         if outs["b"] != outs["a"]:
             sys.exit("STOPPED: the new way prints something DIFFERENT from the old way. It is not the same job, so its time does not count.")
         if errs["b"] != errs["a"] and not x.answer_only:
-            if min(len(errs["b"]), len(errs["a"])) == 1:
-                sys.exit("STOPPED: the answer is the same, but what the two write to the error stream is not, and some programs report there. Look at both. If it does not matter, add --answer-only.")
+            if min(len(errs["b"]), len(errs["a"])) <= (x.n + 1) / 2:        # the same few messages, more often on one side, is a difference, too
+                sys.exit("STOPPED: the answer is the same, but what the two write to the error stream, or how often, is not. Some programs report there. Look at both. If it does not matter, add --answer-only.")
             print("NOTE: what they write to the error stream changes every run, so that part was not compared.")
         print("same answer both ways: yes" if printed else "same answer both ways: NOT CHECKED. Neither command prints anything, so compare what they write")
     judge(times["b"], times["a"], "s", x.floor, rng)

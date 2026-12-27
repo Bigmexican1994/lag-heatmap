@@ -11,7 +11,7 @@ import time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 S = os.path.join(ROOT, "scripts")
 WIN = sys.platform == "win32"
-bad = []
+bad, done = [], []
 
 
 def run(name, *args):
@@ -20,7 +20,8 @@ def run(name, *args):
 
 
 def check(what, ok, said=""):
-    print(("PASS  " if ok else "FAIL  ") + what)
+    print(("PASS  " if ok else "FAIL  ") + what, flush=True)
+    done.append(what)
     if not ok:
         bad.append(what)
         print("      " + said[-600:].replace("\n", "\n      "))
@@ -37,14 +38,18 @@ with tempfile.TemporaryDirectory() as T:
     told = set(re.findall(r"scripts/\w+\.py|references/[\w.-]+\.md", text)) - {"references/my-pc.md"}
     check("every file SKILL.md points to exists", all(os.path.exists(os.path.join(ROOT, t)) for t in told), str(told))
 
+    node = next((x for x in text.splitlines() if x.startswith("| Node |")), "")
+    check("SKILL.md keeps Node's raw profile in runs/ and says never to share it", "--cpu-prof-dir=" in node and "runs" in node.split("app.js")[0] and "never share it" in node, node)
+    check("SKILL.md does not claim to know why a recording is empty", "does not say why" in text and "the program is waiting, not working" not in text, "")
+
     # bench.py: a real win, no change, a different answer, a crash, plain numbers
     py = '"%s"' % sys.executable
-    open(p("slow.py"), "w").write("import time; time.sleep(0.12); print(7)")
+    open(p("slow.py"), "w").write("import time; time.sleep(0.6); print(7)")
     open(p("fast.py"), "w").write("import time; time.sleep(0.02); print(7)")
     open(p("other.py"), "w").write("print(8)")
     open(p("crash.py"), "w").write("raise SystemExit(3)")
     cmd = lambda f: '%s "%s"' % (py, p(f))
-    code, out = run("bench.py", "--before", cmd("slow.py"), "--after", cmd("fast.py"), "-n", "8", "--same-output")
+    code, out = run("bench.py", "--before", cmd("slow.py"), "--after", cmd("fast.py"), "-n", "9", "--same-output")
     check("bench: a real speedup is called FASTER", "VERDICT: FASTER" in out, out)
     code, out = run("bench.py", "--before", cmd("slow.py"), "--after", cmd("other.py"), "-n", "5", "--same-output")
     check("bench: a different answer is refused", code != 0 and "DIFFERENT" in out, out)
@@ -101,6 +106,9 @@ with tempfile.TemporaryDirectory() as T:
     check("flame: the end of a web address is not copied either", ends == ["page"] * 7, str(ends))
     check("flame: real script names still show", [flame.file_of(u) for u in ("file:///C:/x/app.js", "https://h/s/main.9f8a.js?v=3", "node:internal/modules/cjs/loader", r"C:\x\server.mjs", "")] == ["app.js", "main.9f8a.js", "loader", "server.mjs", "native"], "")
 
+    ends = [flame.file_of(u) for u in ("https://h/reset/jane.doe@example.com.html", "https://h/reset/SECRET1.html", "https://h/u/SECRET1.php", "https://h/jane@x.org.js", "https://h/@jane/app.js", "file:///C:/x/index.html")]
+    check("flame: a web PAGE is not named, it can be an email address", ends == ["page"] * 4 + ["app.js", "index.html"], str(ends))
+
     fn2 = {"id": 2, "callFrame": {"functionName": "slow", "url": "file:///a.js", "lineNumber": 9}}
     json.dump({"nodes": [dict(fn(1, "(root)", [2])), fn2], "samples": [2, 2], "timeDeltas": [5, 5]}, open(p("z.cpuprofile"), "w"))
     code, out = run("flame.py", "cpuprofile", p("z.cpuprofile"), "--out", T, "--name", "z")
@@ -129,6 +137,24 @@ with tempfile.TemporaryDirectory() as T:
     flame.spy, flame.subprocess, sys.argv = spy, subprocess, argv
     check("flame: a recording that is missing, fails or is empty leaves the last good one alone", not trouble, str(trouble))
 
+    # Code typed on the command line, and a recording that saw nothing.
+    def watched(cmdline, saw):
+        def recorder(args, **k):
+            open(args[args.index("-o") + 1], "w").write(saw)
+            return subprocess.CompletedProcess(args, 0, "", "")
+        flame.spy, flame.subprocess, sys.argv = (lambda: "recorder"), type("Fake", (), {"run": staticmethod(recorder)}), ["flame.py", "run", "--out", T, "--name", "typed", "--"] + cmdline
+        try:
+            flame.main()
+        except SystemExit as e:
+            return str(e)
+        finally:
+            flame.spy, flame.subprocess, sys.argv = spy, subprocess, argv
+        return open(p("flame-typed.html"), encoding="utf-8").read()
+    pages = [watched(c, "main;hot 9\n") for c in (["-cprint('SECRET1')"], ["-c", "print('SECRET1')"], ["-mSECRET1"], ["-Xa=SECRET1", "-c", "1"])]
+    check("flame: code typed on the command line is not in the picture", all("hot" in x and "SECRET1" not in x for x in pages), "")
+    said = watched(["-c", "1"], "")
+    check("flame: an empty recording does not claim to know why", "No samples" in said and "does not say why" in said, said)
+
     code, out = run("flame.py", "run", "--seconds", "1", "--out", T, "--name", "gone", "--", p("not_there.py"), "SECRET123")
     page = p("flame-gone.html")
     check("flame: a failed recording is an error, and no argument is ever copied", code != 0 and not os.path.exists(page) and "SECRET123" not in out, out)
@@ -147,6 +173,12 @@ with tempfile.TemporaryDirectory() as T:
     check("bench: a report that went missing from the error stream is refused", code != 0 and "error stream" in out, out)
     code, out = run("bench.py", *pair("clock.py", "clock.py"))
     check("bench: an error stream that always changes is a note, not a failure", code == 0 and "NOTE" in out and "same answer both ways: yes" in out, out)
+
+    # The same warning, once on one side and nearly every time on the other: that is not the same.
+    open(p("warns_once.py"), "w").write("import os, sys\nf = %r\nif not os.path.exists(f):\n    open(f, 'w').close(); sys.stderr.write('disk nearly full')\nprint('Done')\n" % p("w1"))
+    open(p("warns_often.py"), "w").write("import os, sys\nf = %r\nn = int(open(f).read()) if os.path.exists(f) else 0\nopen(f, 'w').write(str(n + 1))\nif n != 2: sys.stderr.write('disk nearly full')\nprint('Done')\n" % p("w2"))
+    code, out = run("bench.py", *(pair("warns_once.py", "warns_often.py")[:-2] + ("7", "--same-output")))
+    check("bench: a warning that comes more often than before is refused", code != 0 and "how often" in out, out)
 
     open(p("first.py"), "w").write("import os\nf = %r\nprint(7 if os.path.exists(f) else 8)\nopen(f, 'w').close()\n" % p("flag"))
     open(p("steady.py"), "w").write("import time\ntime.sleep(.1)\nprint(7)\n")
@@ -177,7 +209,8 @@ with tempfile.TemporaryDirectory() as T:
         stuck = ["curl -dSECRET1 https://host", "mysql -pSECRET1 db", "curl -uSECRET1:x y", "tool -tokenSECRET1", "x --password=SECRET1", "powershell -NoProfile -File x.ps1 -Token SECRET1"]
         check("starts: a value glued to its option is not shown", not any("SECRET1" in starts.shown(c, False) for c in stuck) and "-NoProfile" in starts.shown(stuck[-1], False), str([starts.shown(c, False) for c in stuck]))
         handed = [heatmap.label_of(n, c) for n, c in (("bash.exe", 'bash -c "/usr/bin/cat notes/SECRET1.sh"'), ("bash.exe", "bash -c '/bin/cp a/SECRET1.sh b'"), ("cmd.exe", r"cmd /c /tools/show x\SECRET1.cmd"),
-                                                          ("python.exe", "python - ClientA/SECRET1.py"), ("node.exe", "node - SECRET1.js"), ("bash.exe", "bash -s SECRET1.sh"), ("node.exe", "node --some-new-option SECRET1.js app.js"))]
+                                                          ("python.exe", "python - ClientA/SECRET1.py"), ("node.exe", "node - SECRET1.js"), ("bash.exe", "bash -s SECRET1.sh"), ("node.exe", "node --some-new-option SECRET1.js app.js"),
+                                                          ("node.exe", "node --eval=1 ClientA/SECRET1.js"), ("node.exe", "node --print=1 SECRET1.js"), ("node.exe", "node --test-name-pattern=x --eval=1 SECRET1.js"), ("node.exe", "node -p1 SECRET1.js"))]
         check("heatmap: a file handed to a program is not the script", "SECRET1" not in "".join(handed), str(handed))
         plain = [heatmap.label_of(n, c) for n, c in (("python.exe", r"python -u -X utf8 C:\a\jobs\t.py x"), ("node.exe", "node --no-warnings --max-old-space-size=4096 --inspect C:/a/web/app.js"), ("bash.exe", "bash -x --norc C:/a/b/run.sh"))]
         check("heatmap: scripts behind everyday options still show", plain == [r"jobs\t.py", r"web\app.js", r"b\run.sh"], str(plain))
@@ -185,6 +218,11 @@ with tempfile.TemporaryDirectory() as T:
         said = [starts.shown(c, False) for c in ('git commit --message="fix --SECRET1 now"', "curl --data='a --SECRET1 b' http://x", 'python x.py "see --SECRET1"', 'python x.py "--SECRET1 is private"', 'git commit -m"a --SECRET1"',
                                                    'git -C "C:\\work\\\\" commit -m "see --SECRET1 now"', 'git commit -m don\'t "a \' --SECRET1 b"')]
         check("starts: a word inside a quoted value is not an option", "SECRET1" not in "".join(said) and said[0].startswith("--message"), str(said))
+        like = ['curl --data "--SECRET1"', "curl --data '--SECRET1'", "curl --data --SECRET1", "curl -sd --SECRET1", 'git commit -m "-SECRET1"', 'x "--SECRET1"', "x -- --SECRET1", "python t.py -u --SECRET1"]
+        said = [starts.shown(c, False) for c in like]
+        check("starts: a value that looks like an option is not shown", "SECRET1" not in "".join(said) and said[0].startswith("--data"), str(said))
+        said = [starts.shown(c, False) for c in ("git --no-pager log --oneline --stat", "node --max-old-space-size=4096 --inspect app.js", "powershell -NoProfile -ExecutionPolicy Bypass -File x.ps1")]
+        check("starts: real options still show", [x.split("  (")[0] for x in said] == ["--no-pager --oneline --stat", "--max-old-space-size --inspect", "-NoProfile -ExecutionPolicy -File"], str(said))
         asked = []
         real, heatmap.command_line = heatmap.command_line, lambda pid: asked.append(pid) or ""
         heatmap.watch(0.3, 0.1, 0.1)
@@ -224,5 +262,5 @@ with tempfile.TemporaryDirectory() as T:
         code, out = run("heatmap.py", "--seconds", "2")
         check("heatmap: says plainly that it needs Windows", code != 0 and "Windows" in out, out)
 
-print("\n%s" % ("ALL PASSED" if not bad else "FAILED: " + ", ".join(bad)))
+print("\n%s" % ("ALL %d PASSED" % len(done) if not bad else "%d OF %d FAILED: " % (len(bad), len(done)) + ", ".join(bad)))
 sys.exit(bool(bad))
