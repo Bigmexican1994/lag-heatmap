@@ -200,7 +200,10 @@ with tempfile.TemporaryDirectory() as T:
     check("flame: a failed recording is an error, and no argument is ever copied", code != 0 and not os.path.exists(page) and "SECRET123" not in out, out)
     if shutil.which("py-spy") and sys.platform != "darwin":        # a Mac asks for the administrator password first
         open(p("hot.py"), "w").write("import time\ndef hot():\n    t = time.time()\n    while time.time() - t < 3: sum(range(500))\nhot()\n")
-        code, out = run("flame.py", "run", "--seconds", "10", "--out", T, "--name", "hot", "--", p("hot.py"), "SECRET123")
+        for again in range(3):                          # py-spy itself sometimes looks before the program is ready. Then it says so
+            code, out = run("flame.py", "run", "--seconds", "10", "--out", T, "--name", "hot", "--", p("hot.py"), "SECRET123")
+            if "before the program is ready" not in out:
+                break
         check("flame: watches a real program and names the slow function", code == 0 and re.search(r"where\n +\d+\.\d% +\d+\.\d% +hot ", out) is not None and "SECRET123" not in out + open(p("flame-hot.html"), encoding="utf-8").read(), out)
         open(p("dies.py"), "w").write(open(p("hot.py")).read() + "raise SystemError('SECRET123')\n")
         code, out = run("flame.py", "run", "--seconds", "10", "--out", T, "--name", "dies", "--", p("dies.py"))

@@ -161,7 +161,8 @@ def main():
         args = [tool, "record", "--format", "raw", "--nonblocking", "--rate", str(a.rate), "--duration", str(a.seconds), "-o", raw]
         r = subprocess.run(args + (["--pid", a.what] if a.mode == "pid" else ["--", sys.executable] + cmd), capture_output=True, text=True)
         if r.returncode or not os.path.exists(raw):
-            sys.exit("py-spy could not read it: " + (r.stderr or r.stdout)[-500:])
+            early = "Failed to get process executable name" in (r.stderr or "")
+            sys.exit("py-spy could not read it: " + (r.stderr or r.stdout)[-500:] + ("\nNow and then it looks before the program is ready, or after it ended. Look whether it still runs, then try again." if early else ""))
         stacks, note = read_folded(raw), "Python, %d looks a second." % a.rate
         if sum(stacks.values()):
             os.replace(raw, done)
