@@ -82,7 +82,7 @@ def read_cpuprofile(path):
         spent[sid] += max(dt, 0)
     out, known = collections.Counter(), tell_apart({k: n["callFrame"] for k, n in nodes.items()})
     for nid, us in spent.items():
-        stack, ticks = [], [t for t in nodes.get(nid, {}).get("positionTicks", []) if t["ticks"] > 0]
+        stack, ticks = [], [t for t in nodes.get(nid, {}).get("positionTicks", []) if t["ticks"] > 0 and t["line"] > 0]
         name, where, begins = known.get(nid, ("", "", ""))
         name += " (starts at %s)" % begins if "column" in begins else ""
         while nid in nodes:

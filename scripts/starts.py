@@ -78,7 +78,7 @@ def shown(cmd, full):
         if m:
             names.append(m.group(0))
         rest += not m or m.group(0) != w
-    return " ".join(names[:12]) + ("  (+%d words not shown)" % rest if rest else "") if words else ""
+    return " ".join(names[:12]) + ("  (+%d word%s not shown)" % (rest, "s" * (rest > 1)) if rest else "") if words else ""
 
 
 def main():

@@ -151,11 +151,12 @@ ALONE = {"python": r"-[bBdEiIOPqsSuvx]+|--",
                  r"|--experimental-(vm-modules|strip-types|transform-types|sqlite|websocket|wasm-modules|import-meta-resolve|worker|fetch|permission)"}
 
 
-def _script_in(host, args, depth=0):
+def _script_in(host, args, depth=0, single=False):
     """Which script does this host run? Only the word in the script's own place counts. A file that is
-    merely handed to a program is private: it is somebody's data, not the name of the program."""
+    merely handed to a program is private: it is somebody's data, not the name of the program.
+    single: a PowerShell or a bash wrote this line, so 'single quotes' hold a value together, too."""
     host = {"pythonw": "python", "pwsh": "powershell", "sh": "bash", "cscript": "wscript"}.get(host, host)
-    words, i = _words(args, host == "bash"), 0
+    words, i = _words(args, single or host == "bash"), 0
     while i < len(words):
         w, at = words[i]
         low, rest = w.lower(), args[words[i + 1][1]:] if i + 1 < len(words) else ""
@@ -240,7 +241,7 @@ def _command(text, depth, shell):
         host = re.split(r"[\\/]", words[0][0].lower())[-1]
         host = host[:-4] if host.endswith(".exe") else host
         if not found and host + ".exe" in SCRIPT_HOSTS and len(words) > 1:
-            found = _script_in(host, piece[words[1][1]:], depth + 1)
+            found = _script_in(host, piece[words[1][1]:], depth + 1, shell != "cmd")
         if found:
             return found
         if not READY.match(piece.strip()):
@@ -301,14 +302,15 @@ def spread(row, work, a, b, every, cols):
 
 def watch(seconds, every, look):
     """Looks every `look` seconds (most helper programs live under one second) and adds up per `every`."""
-    label, itself, rows, starts = {}, {}, collections.defaultdict(collections.Counter), collections.Counter()
+    label, line, rows, starts = {}, {}, collections.defaultdict(collections.Counter), collections.Counter()
     io, by_pid, look_cost = collections.Counter(), collections.Counter(), []
 
     def tag(k, v, snap, ids):
         if k in label:
             return label[k]
         low = v[0].lower()
-        lab = itself[k] = label_of(v[0], command_line(k[0]) if low in SCRIPT_HOSTS else "")
+        line[k] = command_line(k[0]) if low in SCRIPT_HOSTS else ""
+        lab = label_of(v[0], line[k])
         if low == "conhost.exe" or (low in HOSTS and lab.lower() == low[:-4]):
             pk = ids.get(v[1])                      # who started it. Ids get reused: the parent must be older
             if pk and pk != k and pk[1] <= k[1]:
@@ -316,6 +318,13 @@ def watch(seconds, every, look):
                 lab = up if low == "conhost.exe" else (up if " > " in up else up + " > " + lab)
         label[k] = lab
         return lab
+
+    def runs(boss, k):
+        """Does this shell only pass it on? cmd /c python x.py is two programs, and one start of x.py. Then the
+        shell's line ends with everything that the other one was told. Two scripts can have the same name."""
+        told = line[k][_words(line[k])[1][1]:] if len(_words(line[k])) > 1 else ""
+        bare = lambda s: re.sub(r"[\s\"'()]+", " ", s).strip()
+        return bool(told) and bare(told) in bare(line[boss])
     prev = snapshot()
     ids = {k[0]: k for k in prev}
     for k, v in prev.items():                       # name what already runs before the clock starts
@@ -336,8 +345,8 @@ def watch(seconds, every, look):
         for k, v in cur.items():
             base = prev.get(k)
             lab = tag(k, v, cur, ids)
-            boss = ids.get(v[1])                        # cmd /c python x.py is two programs, and one start of x.py
-            again = boss and boss != k and boss[1] <= k[1] and itself[boss] == itself[k] and cur[boss][0].lower() != v[0].lower()
+            boss = ids.get(v[1])
+            again = boss and boss != k and boss[1] <= k[1] and label[boss] == lab and runs(boss, k) and cur[boss][0].lower() != v[0].lower()
             if base is None and k[1] / 1e7 - EPOCH > t0 - 1 and v[0].lower() != "conhost.exe" and not again:      # the console helper only tags along
                 starts[lab] += 1
             d = v[2] - (base[2] if base else 0.0)

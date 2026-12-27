@@ -127,6 +127,10 @@ with tempfile.TemporaryDirectory() as T:
     json.dump({"nodes": [dict(fn(1, "(root)", [2])), call(2, "outer", "file:///a/o.js", "1", [3, 4, 5], 7), call(3, "run", "index.js", "2", [], 1), call(4, "run", "index.js", "3", [], 1), call(5, "slow", "file:///a/s.js", "4", [], 3)],
                "samples": [2, 3, 4, 5], "timeDeltas": [10, 25, 25, 40]}, open(p("t.cpuprofile"), "w"))
     code, out = run("flame.py", "cpuprofile", p("t.cpuprofile"), "--out", T, "--name", "u")
+    json.dump({"nodes": [{"id": 1, "callFrame": {"functionName": "work", "url": "file:///C:/x/a.js", "lineNumber": -1, "columnNumber": -1}, "positionTicks": [{"line": 0, "ticks": 1}]}],
+               "samples": [1], "timeDeltas": [100]}, open(p("zero.cpuprofile"), "w"))
+    zero = run("flame.py", "cpuprofile", p("zero.cpuprofile"), "--name", "zero", "--out", T)[1]
+    check("flame: no such thing as line 0", "work (a.js)" in zero and "line 0" not in zero, zero)
     check("flame: the total of a line is that of its whole function", re.search(r"10\.0% +100\.0% +line 7 of outer", out) is not None and "the function around it" in out, out)
     check("flame: two scripts made up under one name are not added up", re.search(r"where\n +40\.0% +40\.0% +line 3 of slow", out) is not None and "#2" in out, out)
 
@@ -283,6 +287,7 @@ with tempfile.TemporaryDirectory() as T:
                   ("powershell.exe", r"powershell -c $ErrorActionPreference = 'Stop'; & 'C:\my jobs\z.ps1'", r"my jobs\z.ps1"),
                   ("cmd.exe", r'cmd /c start /min "SECRET1.py" C:\a\new.py', r"a\new.py"), ("cmd.exe", r'cmd /c start /wait /d C:\x "SECRET1.py" C:\a\new.py', r"a\new.py"),
                   ("powershell.exe", r"powershell -c $x = first.ps1; .\SECRET1.ps1", "powershell"),
+                  ("powershell.exe", "powershell -Command \"python -B -W 'ignore:see SECRET1.py here' C:/a/jobs/x.py\"", r"jobs\x.py"), ("bash.exe", "bash -c \"python3 -W 'ignore:see SECRET1.py here' /a/jobs/x.py\"", "bash"),
                   ("cmd.exe", "cmd /c echo.SECRET1.py", "cmd"), ("cmd.exe", "cmd /c (echo.SECRET1.py & echo.done)", "cmd"), ("cmd.exe", "cmd /c @((echo.SECRET1.py) & x)", "cmd"), ("cmd.exe", r"cmd /c (python C:\a\jobs\x.py & echo y)", r"jobs\x.py"),
                   ("cmd.exe", "cmd /c echo:SECRET1.py", "cmd"),
                   ("cmd.exe", "cmd /c python -m unittest SECRET1", "python -m unittest"), ("powershell.exe", "powershell -c \"'SECRET1 notes.ps1'\"", "powershell")]
@@ -368,6 +373,10 @@ with tempfile.TemporaryDirectory() as T:
                 heatmap.snapshot, heatmap.command_line = real
         seen = world([(51, 5, "python.exe", 50), (50, 0, "cmd.exe", 1)], {50: r"cmd /c python C:\a\old.py", 51: r"python C:\a\old.py"})
         check("heatmap: the same when Windows lists the child first", seen == {r"a\old.py": 1}, str(seen))
+        seen = world([(50, 0, "pwsh.exe", 1), (51, 5, "powershell.exe", 50)], {50: r"pwsh -File C:\one\src\run.ps1", 51: r"powershell -File C:\two\src\run.ps1"})
+        check("heatmap: two different scripts with the same name are two starts", seen == {r"src\run.ps1": 2}, str(seen))
+        seen = world([(50, 0, "powershell.exe", 1), (51, 5, "python.exe", 50)], {50: "powershell -Command \"python 'C:/my jobs/old.py' --x 1\"", 51: '"C:\\Py\\python.exe" "C:/my jobs/old.py" --x 1'})
+        check("heatmap: a script behind PowerShell is one start, whatever the quotes", seen == {r"my jobs\old.py": 1}, str(seen))
         seen = world([(70 + i, i, "git.exe", 60) for i in range(3)], {60: "powershell"})
         check("heatmap: three starts of git from an open window are three", sum(seen.values()) == 3, str(seen))
         real_ = heatmap.snapshot, heatmap.command_line, sys.argv, time.sleep
