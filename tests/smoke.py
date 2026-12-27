@@ -106,6 +106,12 @@ with tempfile.TemporaryDirectory() as T:
     check("flame: names the slow line, not where the function starts", re.search(r"where\n +81\.0% .*app\.js:5", out) is not None, out)
     check("flame: nothing private from a web address is copied", "SECRET1" not in out + open(p("flame-y.html"), encoding="utf-8").read(), out)
 
+    # Line 0 means that Node does not know the line. That time may not go to the line that it does know.
+    some = {"id": 2, "callFrame": {"functionName": "some", "url": "app.js", "lineNumber": 0}, "positionTicks": [{"line": 0, "ticks": 9}, {"line": 7, "ticks": 1}]}
+    json.dump({"nodes": [dict(fn(1, "(root)", [2])), some], "samples": [2] * 10, "timeDeltas": [100] * 10}, open(p("z.cpuprofile"), "w"))
+    code, out = run("flame.py", "cpuprofile", p("z.cpuprofile"), "--out", T, "--name", "z")
+    check("flame: a line that has one tick in ten gets a tenth of the time", re.search(r"^ +90\.0% .*some \(app\.js, starts at line 1\)$", out, re.M) is not None and re.search(r"^ +10\.0% .*app\.js:7\)$", out, re.M) is not None, out)
+
     # The last part of a web address can be the secret itself (/reset/<token>), so only a real script or page name is copied.
     ends = [flame.file_of(u) for u in ("https://h/reset/SECRET1", "https://h/u/jane.SECRET1", "https://h/SECRET1/?a=1", "https://SECRET1@h/", "http://h/SECRET1#x", "//h/reset/SECRET1", "/reset/SECRET1")]
     check("flame: the end of a web address is not copied either", ends == ["page"] * 7, str(ends))
@@ -222,6 +228,8 @@ with tempfile.TemporaryDirectory() as T:
         [sum(w < v for w in b + a) + sum(w <= v for w in b + a) for v in b + a], len(b))
     pairs = [([2] * 6 + [1] * 4, [1] * 10), ([1] * 4 + [2] * 6, [1] * 10), ([1] * 10, [2] * 6 + [1] * 4), ([100] * 4, [50] * 5), ([1, 5, 3, 8], [2, 2, 9, 4, 7]), ([3], [1, 2]), ([4, 4], [4, 4])]
     check("bench: the luck number is exact, whatever the order", all(abs(bench.luck(b, a)[0] - deal(b, a)) < 1e-12 for b, a in pairs), str([(bench.luck(b, a)[0], deal(b, a)) for b, a in pairs]))
+    two = bench.luck([2.0] * 32 + [1.0] * 28, [2.0] * 18 + [1.0] * 42)[0]
+    check("bench: sixty a side with only two values: 1.57% by hand, too", abs(two - 0.0156856) < 1e-6, str(two))
     big = [[random.Random(s).gauss(m, 5) for _ in range(76)] for s, m in ((1, 100), (2, 102))]
     exact, k = bench.luck(big[0][:38], big[1][:38])[0], bench.luck(*big)[0]
     check("bench: with hundreds of readings it goes on, just as strict", 0 < k < exact < 1, str((exact, k)))
@@ -247,7 +255,15 @@ with tempfile.TemporaryDirectory() as T:
     check("bench: a wrong FIRST answer counts, warm-up or not", code != 0 and "same answer both ways: yes" not in out, out)
 
     code, out = run("stall.py", "2.5")
-    check("stall: prints a line a second", len(re.findall(r"^\d\d:\d\d:\d\d,[\d.]+,\d+,\d+$", out, re.M)) >= 1, out)
+    seconds = re.findall(r"^(\d\d:\d\d:\d\d),[\d.]+,\d+,\d+$", out, re.M)
+    check("stall: prints a line a second, and each second once", len(seconds) >= 1 and len(set(seconds)) == len(seconds), out)
+    for script in ("stall.py", "bench.py", "flame.py") + (("heatmap.py", "starts.py") if WIN else ()):
+        code, out = run(script, "--help")
+        check("%s: --help works" % script[:-3], code == 0 and "usage" in out and "Traceback" not in out, out)
+    for args in [("stall.py", "0"), ("stall.py", "nan"), ("bench.py", "--before", '"%s" "%s"' % (sys.executable, p("old.py")), "--after", '"%s" "%s"' % (sys.executable, p("old.py")), "-n", "0"),
+                 ("flame.py", "pid", "1", "--seconds", "0")] + ([("heatmap.py", "--seconds", "0"), ("heatmap.py", "--every", "0"), ("starts.py", "--seconds", "-1")] if WIN else []):
+        code, out = run(*args)
+        check("%s: %s is refused in plain words" % (args[0][:-3], " ".join(args[-2:]) if args[0] != "stall.py" else args[1] + " seconds"), code == 2 and "Traceback" not in out and ("more" in out), out)
     code, out = run("stall.py", "0.3")
     check("stall: the last bit of a second is told, too", len(re.findall(r"^\d\d:\d\d:\d\d,[\d.]+,\d+,\d+$", out, re.M)) >= 1, out)
 
@@ -377,6 +393,22 @@ with tempfile.TemporaryDirectory() as T:
         check("heatmap: two different scripts with the same name are two starts", seen == {r"src\run.ps1": 2}, str(seen))
         seen = world([(50, 0, "powershell.exe", 1), (51, 5, "python.exe", 50)], {50: "powershell -Command \"python 'C:/my jobs/old.py' --x 1\"", 51: '"C:\\Py\\python.exe" "C:/my jobs/old.py" --x 1'})
         check("heatmap: a script behind PowerShell is one start, whatever the quotes", seen == {r"my jobs\old.py": 1}, str(seen))
+        seen = world([(50, 0, "py.exe", 1), (51, 5, "python.exe", 50), (52, 9, "python.exe", 51)],
+                     {51: r"C:\my\venv\Scripts\python.exe C:\a\old.py --x 1", 52: '"C:\\Program Files\\Py\\python.exe" C:\\a\\old.py --x 1'})
+        check("heatmap: the python of a virtual environment starts the real one, and that is one start", seen == {"py": 1, r"a\old.py": 1}, str(seen))
+        seen = world([(51, 5, "python.exe", 1), (52, 9, "python.exe", 51)], {51: r"python C:\one\src\run.py C:\two\src\run.py", 52: r"python C:\two\src\run.py"})
+        check("heatmap: a script that starts another one of the same name is two starts", seen == {r"src\run.py": 2}, str(seen))
+        seen = world([(51, 5, "bash.exe", 1), (52, 9, "sh.exe", 51)], {51: r"bash C:/one/src/run.sh C:/two/src/run.sh", 52: r"sh C:/two/src/run.sh"})
+        check("heatmap: the same with two shells", seen == {r"src\run.sh": 2}, str(seen))
+        seen = world([(51, 5, "cmd.exe", 1), (52, 9, "python.exe", 51)], {51: r"cmd /c python C:\a\old.py %MODE%", 52: r"python C:\a\old.py fast"})
+        check("heatmap: a %WORD% that cmd fills in does not make it two starts", seen == {r"a\old.py": 1}, str(seen))
+        seen = world([(51, 0, "cmd.exe", 1), (52, 5, "powershell.exe", 51)] + [(70 + i, 9 + i, "git.exe", 52) for i in range(3)], {51: "cmd", 52: "powershell"})
+        check("heatmap: git started by a PowerShell that a cmd started is still called git", sum(n for k, n in seen.items() if k.endswith("> git")) == 3, str(seen))
+        check("heatmap: two quotes inside quotes are one that belongs to the text",
+              heatmap.label_of("powershell.exe", 'powershell -Command "python -W ""ignore:see accounts.py"" C:/a/jobs/x.py"') == r"jobs\x.py", "")
+        five = {"cores": {"x": 1.0}, "cols": 3, "every": 2.0, "rows": {"x": [1, 1, 1]}, "seconds": 5.0, "procs": 1, "mem": {}, "starts": {}}
+        five = heatmap.page(five, heatmap.machine(), 5, "t")
+        check("heatmap: five seconds in steps of two are 0 to 2, 2 to 4 and 4 to 5", all(x in five for x in ("0 to 2 s", "2 to 4 s", "4 to 5 s")), "")
         seen = world([(70 + i, i, "git.exe", 60) for i in range(3)], {60: "powershell"})
         check("heatmap: three starts of git from an open window are three", sum(seen.values()) == 3, str(seen))
         real_ = heatmap.snapshot, heatmap.command_line, sys.argv, time.sleep

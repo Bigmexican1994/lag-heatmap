@@ -82,7 +82,9 @@ def read_cpuprofile(path):
         spent[sid] += max(dt, 0)
     out, known = collections.Counter(), tell_apart({k: n["callFrame"] for k, n in nodes.items()})
     for nid, us in spent.items():
-        stack, ticks = [], [t for t in nodes.get(nid, {}).get("positionTicks", []) if t["ticks"] > 0 and t["line"] > 0]
+        stack, ticks = [], [t for t in nodes.get(nid, {}).get("positionTicks", []) if t["ticks"] > 0]
+        every = float(sum(t["ticks"] for t in ticks))
+        ticks = [t for t in ticks if t["line"] > 0]             # line 0 means that nobody knows which line it was
         name, where, begins = known.get(nid, ("", "", ""))
         name += " (starts at %s)" % begins if "column" in begins else ""
         while nid in nodes:
@@ -92,11 +94,11 @@ def read_cpuprofile(path):
             nid = parent.get(nid)
         if stack and not stack[-1].startswith(("(idle) (native", "(program) (native")):
             stack = tuple(reversed(stack))
-            if ticks:                                       # the profile says which LINES the time went to
-                for t in ticks:
-                    out[stack + ("line %d of %s (%s:%d)" % (t["line"], name, where, t["line"]),)] += us * t["ticks"] / float(sum(t["ticks"] for t in ticks))
-            else:
-                out[stack] += us
+            for t in ticks:                                 # the profile says which LINES the time went to
+                out[stack + ("line %d of %s (%s:%d)" % (t["line"], name, where, t["line"]),)] += us * t["ticks"] / every
+            unknown = us * (1 - sum(t["ticks"] for t in ticks) / every) if ticks else us
+            if unknown > 1e-6 * us or not us:               # the rest stays with the function
+                out[stack] += unknown
     return out
 
 
@@ -146,6 +148,8 @@ def main():
     ap.add_argument("--name", default=time.strftime("%Y%m%d-%H%M%S"))
     ap.add_argument("--out", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "runs"))
     a = ap.parse_args(argv)
+    if a.seconds < 1 or not 1 <= a.rate <= 1000:
+        ap.error("--seconds has to be 1 or more, and --rate 1 to 1000")
     os.makedirs(a.out, exist_ok=True)
     if a.mode in ("pid", "run"):
         if a.mode == "run" and not (cmd and (cmd[0].startswith("-") or os.path.isfile(cmd[0]))):

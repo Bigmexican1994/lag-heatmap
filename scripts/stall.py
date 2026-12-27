@@ -7,18 +7,24 @@ wake-ups were over 20 ms late, how many wake-ups there were. A healthy PC is 1 t
 One that feels frozen shows 50 ms and up. It runs as its own program on purpose: a recorder that
 also does other work fakes its own stalls.
 """
+import argparse
 import ctypes
 import sys
 import time
 
 
 def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("seconds", nargs="?", type=float, default=20)
+    a = ap.parse_args()
+    if not 0 < a.seconds < 1e6:
+        ap.error("the seconds have to be more than zero")
     if sys.platform == "win32":
         ctypes.windll.winmm.timeBeginPeriod(1)      # ask for a 1 ms clock; it ends with this program
-    end = time.time() + float(sys.argv[1] if len(sys.argv) > 1 else 20)
+    end = time.time() + a.seconds
     sec, worst, n, late20 = int(time.time()), 0.0, 0, 0
     print("time,worst_late_ms,over_20ms,wakeups")
-    line = lambda: print("%s,%.1f,%d,%d" % (time.strftime("%H:%M:%S"), worst, late20, n), flush=True)
+    line = lambda: print("%s,%.1f,%d,%d" % (time.strftime("%H:%M:%S", time.localtime(sec)), worst, late20, n), flush=True)
     while time.time() < end:
         t = time.perf_counter()
         time.sleep(0.004)

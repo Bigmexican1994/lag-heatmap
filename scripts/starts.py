@@ -87,6 +87,8 @@ def main():
     ap.add_argument("--who", default="", help="only show programs whose name, script or parents contain this")
     ap.add_argument("--full", action="store_true", help="show whole command lines, known kinds of secrets hidden")
     a = ap.parse_args()
+    if not 0 < a.seconds < 1e6:
+        ap.error("--seconds has to be more than zero")
     snap = H.snapshot()
     known, kids = {}, {}                    # key -> (name, label, parent key)
 

@@ -41,26 +41,31 @@ def luck(b, a):
     """Permutation test on ranks: put all readings in order, then ask how often dealing the labels out
     at random would separate the two groups this well. Ranks, so one freak slow run cannot decide it.
     Returns (that chance, lean). lean over 0 = the new way tends to be the faster one.
-    Counted exactly, so the order of the readings does not matter. Only two big files with hundreds of readings
-    each are too much for that. Then the bell curve does it, which is as good with that many."""
+    Counted exactly, so the order of the readings does not matter. Only two big files with about a hundred different
+    readings each, or more, are too much for that. Then the bell curve does it, which is as good with that many."""
     both, twice = sorted(b + a), {}
     for i, v in enumerate(both):                            # twice the rank, so that ties that share one stay whole numbers
         twice.setdefault(v, [i, i])[1] = i
     r = [sum(twice[v]) for v in both]
     n, total = len(b), len(both)
     lean = sum(sum(twice[v]) for v in b) - n * (total - 1)
-    k = min(n, total - n)
-    if k * total > 6000:
+    k, step = min(n, total - n), 0
+    for x in r:
+        step = math.gcd(step, x - r[0])                     # with many ties the sums come in steps
+    if not step:
+        return 1.0, 0.0                                     # all readings are the same
+    small = [(x - r[0]) // step for x in r]
+    size, top = math.comb(total, k).bit_length() // 8 + 1, sum(small[-k:])
+    if total * k * top * size > 4e9:
         ties = sum((hi - lo + 1) ** 3 - (hi - lo + 1) for lo, hi in twice.values())
         spread = n * (total - n) / 3.0 * (total + 1 - ties / (total * (total - 1.0)))
-        return (math.erfc(max(0, abs(lean) - 1) / math.sqrt(2 * spread)) if spread > 0 else 1.0), lean / 2.0
-    size = math.comb(total, k).bit_length() // 8 + 1        # one long number per group size: its digits say how many ways lead to each sum
-    ways = [1] + [0] * k
-    for x in r:
+        return math.erfc(max(0, abs(lean) - step / 2.0) / math.sqrt(2 * spread)), lean / 2.0
+    ways = [1] + [0] * k                                    # one long number per group size: its digits say how many ways lead to each sum
+    for x in small:
         for j in range(k, 0, -1):
             ways[j] += ways[j - 1] << 8 * size * x
-    digits, mid = ways[k].to_bytes((sum(r) + 1) * size, "little"), k * (total - 1)
-    hits = sum(int.from_bytes(digits[s * size:(s + 1) * size], "little") for s in range(sum(r) + 1) if abs(s - mid) >= abs(lean))
+    digits, middle, off = ways[k].to_bytes((top + 1) * size, "little"), k * sum(small), abs(lean) * total // step
+    hits = sum(int.from_bytes(digits[s * size:(s + 1) * size], "little") for s in range(top + 1) if abs(s * total - middle) >= off)
     return hits / math.comb(total, k), lean / 2.0
 
 
@@ -97,6 +102,8 @@ def main():
     ap.add_argument("--same-output", action="store_true", help="fail if the two print different things")
     ap.add_argument("--answer-only", action="store_true", help="with --same-output: leave the error stream out of it")
     x = ap.parse_args()
+    if x.n < 1 or not 0 <= x.floor < 1e6:
+        ap.error("-n has to be 1 or more, and --floor zero or more")
     rng = random.Random(1)
     if x.numbers:
         try:

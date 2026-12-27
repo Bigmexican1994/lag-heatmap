@@ -20,6 +20,7 @@ import collections
 import ctypes
 import html
 import json
+import math
 import os
 import re
 import struct
@@ -105,7 +106,10 @@ def _words(text, single=False):
             word.append("\\" * (n // 2 if before else n) + ('"' if hides else ""))
             i += n + hides
             continue
-        if ch == quote:
+        if ch == quote == '"' and text[i + 1:i + 2] == '"':          # two of them inside quotes are one that belongs to the text
+            word.append(ch)
+            i += 1
+        elif ch == quote:
             quote = ""
         elif not quote and (ch == '"' or single and ch == "'"):
             quote = ch
@@ -315,22 +319,30 @@ def watch(seconds, every, look):
             pk = ids.get(v[1])                      # who started it. Ids get reused: the parent must be older
             if pk and pk != k and pk[1] <= k[1]:
                 up = tag(pk, snap[pk], snap, ids)
-                lab = up if low == "conhost.exe" else (up if " > " in up else up + " > " + lab)
+                lab = up if low == "conhost.exe" else up.split(" > ")[0] + " > " + lab
         label[k] = lab
         return lab
 
-    def runs(boss, k):
-        """Does this shell only pass it on? cmd /c python x.py is two programs, and one start of x.py. Then the
-        shell's line ends with everything that the other one was told. Two scripts can have the same name."""
-        told = line[k][_words(line[k])[1][1]:] if len(_words(line[k])) > 1 else ""
-        bare = lambda s: re.sub(r"[\s\"'()]+", " ", s).strip()
-        return bool(told) and bare(told) in bare(line[boss])
+    def passed_on(boss, k, name):
+        """Is this only the same start once more? `cmd /c python x.py` is two programs, and one start of x.py. And the python
+        of a virtual environment is a small program that starts the real one, with the same words. name: the one that started it."""
+        cut = [_words(line[x]) for x in (boss, k)]
+        if min(map(len, cut)) < 2:
+            return False
+        flat = lambda s: re.sub(r"[\s\"'()]+", " ", s).strip()
+        own, told = (flat(line[x][w[1][1]:]) for x, w in zip((boss, k), cut))
+        first = [w[0].lower() for w in cut[0][1:]]
+        if name not in ("cmd.exe", "powershell.exe", "pwsh.exe", "bash.exe", "sh.exe"):
+            return told == own and flat(cut[0][0][0]).lower() != flat(cut[1][0][0]).lower()
+        if name in ("bash.exe", "sh.exe") and not any(re.fullmatch(r"-[a-z]*c[a-z]*", w) for w in first) or name in ("powershell.exe", "pwsh.exe") and {"-file", "-f", "-fi", "-fil"} & set(first):
+            return False                                # it runs a script file itself, so this one was started by that script
+        return told in own or bool(re.search(r"[%$!]", own))          # %MODE% reads different by the time it is handed on
     prev = snapshot()
     ids = {k[0]: k for k in prev}
     for k, v in prev.items():                       # name what already runs before the clock starts
         tag(k, v, prev, ids)
     prev, t0 = snapshot(), time.time()
-    cols = max(1, int(round(seconds / every)))
+    cols = max(1, math.ceil(seconds / every - 0.05))          # the last one can be shorter
     n, last = 0, 0.0
     while True:
         n += 1
@@ -346,7 +358,7 @@ def watch(seconds, every, look):
             base = prev.get(k)
             lab = tag(k, v, cur, ids)
             boss = ids.get(v[1])
-            again = boss and boss != k and boss[1] <= k[1] and label[boss] == lab and runs(boss, k) and cur[boss][0].lower() != v[0].lower()
+            again = boss and boss != k and boss[1] <= k[1] and label[boss] == lab and passed_on(boss, k, cur[boss][0].lower())
             if base is None and k[1] / 1e7 - EPOCH > t0 - 1 and v[0].lower() != "conhost.exe" and not again:      # the console helper only tags along
                 starts[lab] += 1
             d = v[2] - (base[2] if base else 0.0)
@@ -367,7 +379,7 @@ def watch(seconds, every, look):
             pid = 0
         if c / dur > top.get(lab, (0, 0))[1]:
             top[lab] = (pid, c / dur)
-    return {"seconds": dur, "looks": n, "cols": cols, "cores": {k: sum(r.values()) / dur for k, r in rows.items()},
+    return {"seconds": dur, "every": every, "looks": n, "cols": cols, "cores": {k: sum(r.values()) / dur for k, r in rows.items()},
             "rows": {k: [round(r.get(i, 0) / (every if i < cols - 1 else max(dur - (cols - 1) * every, 0.01)), 4) for i in range(cols)] for k, r in rows.items()}, "top_pid": top,
             "mem": dict(mem), "io": dict(io), "starts": dict(starts), "procs": len(prev), "look_ms": 1000 * sum(look_cost) / len(look_cost),
             "game": game_running({v[0] for v in prev.values()}), "full_screen": full_screen()}
@@ -395,7 +407,8 @@ LIGHT = ["#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3
 
 def page(d, m, top, title):
     order = sorted(d["cores"], key=lambda k: -d["cores"][k])[:top]
-    n = d["cols"]
+    n, every = d["cols"], d.get("every") or d["seconds"] / d["cols"]
+    edge = lambda c: d["seconds"] if c >= n else c * every
     merge = max(1, -(-n // 90))                               # never more than about 90 columns
     cols = -(-n // merge)
     L, W, H = 250, max(6, min(16, 860 // cols)), 20
@@ -409,7 +422,7 @@ def page(d, m, top, title):
             v = sum(part) / len(part)
             b = sum(v >= e for e in EDGES)
             s.append('<rect class="c%d" x="%d" y="%d" width="%d" height="%d" rx="2"><title>%s\n%.4g to %.4g s: %.2f cores</title></rect>' % (
-                b, L + c * W, y, W - 2, H - 2, html.escape(lab), c * merge * d["seconds"] / n, min(n, (c + 1) * merge) * d["seconds"] / n, v))
+                b, L + c * W, y, W - 2, H - 2, html.escape(lab), edge(c * merge), edge((c + 1) * merge), v))
         s.append('<text class="num" x="%d" y="%d">%.2f</text>' % (L + cols * W + 8, y + 14, d["cores"][lab]))
     s.append('<text class="ax" x="%d" y="16">0 s</text><text class="ax" x="%d" y="16" text-anchor="end">%d s</text><text class="ax" x="%d" y="16">cores</text></svg>' % (
         L, L + cols * W - 2, round(d["seconds"]), L + cols * W + 8))
@@ -457,6 +470,8 @@ def main():
     ap.add_argument("--out", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "runs"))
     ap.add_argument("--compare", metavar="last|FILE")
     a = ap.parse_args()
+    if not all(0 < x < 1e6 for x in (a.seconds, a.every, a.look, a.top)):
+        ap.error("--seconds, --every, --look and --top have to be more than zero")
     before = a.compare
     if before == "last":                            # the newest run of about the same length, or none
         past = sorted((os.path.join(a.out, f) for f in (os.listdir(a.out) if os.path.isdir(a.out) else []) if f.startswith("heatmap-") and f.endswith(".json")), key=os.path.getmtime)
