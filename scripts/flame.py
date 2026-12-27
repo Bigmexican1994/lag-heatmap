@@ -48,8 +48,8 @@ def file_of(url):
         return "inline"
     path = re.sub(r"^[A-Za-z][\w+.-]*://[^/?#]*", "", re.split(r"[?#]", url)[0])
     last = re.split(r"[/\\]", path.rstrip("/"))[-1]
-    web = "://" in url and not url.lower().startswith("file:")
-    return "page" if not last or web and not re.fullmatch(r"[\w.@+-]{1,80}\.(?:[mc]?[jt]s|[jt]sx|vue|svelte|html?|css|wasm|php|aspx?)", last, re.I) else last
+    here = re.match(r"file:|node:|[a-z]:[\\/]", url, re.I)      # a file on this computer. Anything else can be an address
+    return "page" if not last or not here and not re.fullmatch(r"[\w.@+-]{1,80}\.(?:[mc]?[jt]s|[jt]sx|vue|svelte|html?|css|wasm|php|aspx?)", last, re.I) else last
 
 
 def read_cpuprofile(path):
@@ -136,8 +136,11 @@ def main():
         r = subprocess.run(args + (["--pid", a.what] if a.mode == "pid" else ["--", sys.executable] + cmd), capture_output=True, text=True)
         if r.returncode or not os.path.exists(raw):
             sys.exit("py-spy could not read it: " + (r.stderr or r.stdout)[-500:])
-        os.replace(raw, done)
-        stacks, note = read_folded(done), "Python, %d looks a second." % a.rate
+        stacks, note = read_folded(raw), "Python, %d looks a second." % a.rate
+        if sum(stacks.values()):
+            os.replace(raw, done)
+        else:
+            os.remove(raw)                          # an empty one does not push out a good one
         if a.mode == "run" and "Traceback (most recent call last)" in (r.stderr or ""):
             note += " The program CRASHED while it was being watched, so this is only the part before the crash."
             print("CAREFUL: the program crashed while it was being watched. This is only the part before the crash.\n")

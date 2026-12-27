@@ -97,8 +97,8 @@ with tempfile.TemporaryDirectory() as T:
     check("flame: nothing private from a web address is copied", "SECRET1" not in out + open(p("flame-y.html"), encoding="utf-8").read(), out)
 
     # The last part of a web address can be the secret itself (/reset/<token>), so only a real script or page name is copied.
-    ends = [flame.file_of(u) for u in ("https://h/reset/SECRET1", "https://h/u/jane.SECRET1", "https://h/SECRET1/?a=1", "https://SECRET1@h/", "http://h/SECRET1#x")]
-    check("flame: the end of a web address is not copied either", ends == ["page"] * 5, ends)
+    ends = [flame.file_of(u) for u in ("https://h/reset/SECRET1", "https://h/u/jane.SECRET1", "https://h/SECRET1/?a=1", "https://SECRET1@h/", "http://h/SECRET1#x", "//h/reset/SECRET1", "/reset/SECRET1")]
+    check("flame: the end of a web address is not copied either", ends == ["page"] * 7, str(ends))
     check("flame: real script names still show", [flame.file_of(u) for u in ("file:///C:/x/app.js", "https://h/s/main.9f8a.js?v=3", "node:internal/modules/cjs/loader", r"C:\x\server.mjs", "")] == ["app.js", "main.9f8a.js", "loader", "server.mjs", "native"], "")
 
     fn2 = {"id": 2, "callFrame": {"functionName": "slow", "url": "file:///a.js", "lineNumber": 9}}
@@ -108,9 +108,26 @@ with tempfile.TemporaryDirectory() as T:
     open(p("deep.txt"), "w").write(";".join("f%d" % i for i in range(5000)) + " 10\na;b 3\n")
     code, out = run("flame.py", "folded", p("deep.txt"), "--out", T, "--name", "deep")
     check("flame: 5,000 calls inside each other", code == 0 and os.path.exists(p("flame-deep.html")), out[-300:])
+    # A recorder that is missing, that fails, or that saw nothing: the last good recording has to survive all three.
     open(p("flame-keep.folded"), "w").write("a;b 5\n")
-    code, out = run("flame.py", "run", "--seconds", "1", "--out", T, "--name", "keep", "--", p("not_there.py"))
-    check("flame: a recording that fails leaves the last good one alone", code != 0 and open(p("flame-keep.folded")).read() == "a;b 5\n", out)
+    spy, argv, trouble = flame.spy, sys.argv, []
+    for how in ("missing", "fails", "empty"):
+        def recorder(args, how=how, **k):
+            if how == "empty":
+                open(args[args.index("-o") + 1], "w").close()
+            return subprocess.CompletedProcess(args, 1 if how == "fails" else 0, "", "")
+        flame.spy = (lambda: sys.exit("no recorder")) if how == "missing" else (lambda: "recorder")
+        flame.subprocess = type("Fake", (), {"run": staticmethod(recorder)})
+        sys.argv = ["flame.py", "pid", "1", "--out", T, "--name", "keep"]
+        try:
+            flame.main()
+            trouble.append(how + ": passed for a recording")
+        except SystemExit:
+            pass
+        if open(p("flame-keep.folded")).read() != "a;b 5\n":
+            trouble.append(how + ": the old one is gone")
+    flame.spy, flame.subprocess, sys.argv = spy, subprocess, argv
+    check("flame: a recording that is missing, fails or is empty leaves the last good one alone", not trouble, str(trouble))
 
     code, out = run("flame.py", "run", "--seconds", "1", "--out", T, "--name", "gone", "--", p("not_there.py"), "SECRET123")
     page = p("flame-gone.html")
@@ -122,6 +139,14 @@ with tempfile.TemporaryDirectory() as T:
         open(p("dies.py"), "w").write(open(p("hot.py")).read() + "raise SystemError('SECRET123')\n")
         code, out = run("flame.py", "run", "--seconds", "10", "--out", T, "--name", "dies", "--", p("dies.py"))
         check("flame: says so when the program crashed", "crashed" in out and "SECRET123" not in out, out)
+
+    for f, text in (("quiet.py", ""), ("tells.py", "sys.stderr.write('12 orders')\n"), ("clock.py", "sys.stderr.write(str(time.time()))\n")):
+        open(p(f), "w").write("import sys, time\n" + text + "print('Done')\n")
+    pair = lambda a, b: ("--before", '"%s" "%s"' % (sys.executable, p(a)), "--after", '"%s" "%s"' % (sys.executable, p(b)), "-n", "3", "--same-output")
+    code, out = run("bench.py", *pair("tells.py", "quiet.py"))
+    check("bench: a report that went missing from the error stream is refused", code != 0 and "error stream" in out, out)
+    code, out = run("bench.py", *pair("clock.py", "clock.py"))
+    check("bench: an error stream that always changes is a note, not a failure", code == 0 and "NOTE" in out and "same answer both ways: yes" in out, out)
 
     open(p("first.py"), "w").write("import os\nf = %r\nprint(7 if os.path.exists(f) else 8)\nopen(f, 'w').close()\n" % p("flag"))
     open(p("steady.py"), "w").write("import time\ntime.sleep(.1)\nprint(7)\n")
@@ -151,11 +176,15 @@ with tempfile.TemporaryDirectory() as T:
                 "curl -u me:SECRET1 x", "t --key sk-SECRET1aaaaaaaaaaaa", "mysql --pwd SECRET1"]
         stuck = ["curl -dSECRET1 https://host", "mysql -pSECRET1 db", "curl -uSECRET1:x y", "tool -tokenSECRET1", "x --password=SECRET1", "powershell -NoProfile -File x.ps1 -Token SECRET1"]
         check("starts: a value glued to its option is not shown", not any("SECRET1" in starts.shown(c, False) for c in stuck) and "-NoProfile" in starts.shown(stuck[-1], False), str([starts.shown(c, False) for c in stuck]))
-        handed = [heatmap.label_of(n, c) for n, c in (("bash.exe", 'bash -c "/usr/bin/cat notes/SECRET1.sh"'), ("bash.exe", "bash -c '/bin/cp a/SECRET1.sh b'"), ("cmd.exe", r"cmd /c /tools/show x\SECRET1.cmd"))]
-        check("heatmap: a file handed to /usr/bin/cat is not the script", "SECRET1" not in "".join(handed), handed)
+        handed = [heatmap.label_of(n, c) for n, c in (("bash.exe", 'bash -c "/usr/bin/cat notes/SECRET1.sh"'), ("bash.exe", "bash -c '/bin/cp a/SECRET1.sh b'"), ("cmd.exe", r"cmd /c /tools/show x\SECRET1.cmd"),
+                                                          ("python.exe", "python - ClientA/SECRET1.py"), ("node.exe", "node - SECRET1.js"), ("bash.exe", "bash -s SECRET1.sh"), ("node.exe", "node --some-new-option SECRET1.js app.js"))]
+        check("heatmap: a file handed to a program is not the script", "SECRET1" not in "".join(handed), str(handed))
+        plain = [heatmap.label_of(n, c) for n, c in (("python.exe", r"python -u -X utf8 C:\a\jobs\t.py x"), ("node.exe", "node --no-warnings --max-old-space-size=4096 --inspect C:/a/web/app.js"), ("bash.exe", "bash -x --norc C:/a/b/run.sh"))]
+        check("heatmap: scripts behind everyday options still show", plain == [r"jobs\t.py", r"web\app.js", r"b\run.sh"], str(plain))
         check("heatmap: a script behind start /min still shows", heatmap.label_of("cmd.exe", r'cmd /c start "" /min /b jobs\nightly.cmd') == r"jobs\nightly.cmd", "")
-        said = [starts.shown(c, False) for c in ('git commit --message="fix --SECRET1 now"', "curl --data='a --SECRET1 b' http://x", 'python x.py "see --SECRET1"', 'python x.py "--SECRET1 is private"', 'git commit -m"a --SECRET1"')]
-        check("starts: a word inside a quoted value is not an option", "SECRET1" not in "".join(said) and said[0].startswith("--message"), said)
+        said = [starts.shown(c, False) for c in ('git commit --message="fix --SECRET1 now"', "curl --data='a --SECRET1 b' http://x", 'python x.py "see --SECRET1"', 'python x.py "--SECRET1 is private"', 'git commit -m"a --SECRET1"',
+                                                   'git -C "C:\\work\\\\" commit -m "see --SECRET1 now"', 'git commit -m don\'t "a \' --SECRET1 b"')]
+        check("starts: a word inside a quoted value is not an option", "SECRET1" not in "".join(said) and said[0].startswith("--message"), str(said))
         asked = []
         real, heatmap.command_line = heatmap.command_line, lambda pid: asked.append(pid) or ""
         heatmap.watch(0.3, 0.1, 0.1)

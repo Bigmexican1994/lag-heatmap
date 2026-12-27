@@ -98,10 +98,14 @@ def _words(text, single=False):
         ch = text[i]
         if at is None and not ch.isspace():
             at = i
-        if text[i:i + 2] == '\\"' and quote != "'":
-            word.append('"')
-            i += 1
-        elif ch == quote:
+        if ch == "\\" and quote != "'":                 # Windows' own rule: before a quote two of them are one, and an odd one hides the quote
+            n = len(text) - i - len(text[i:].lstrip("\\"))
+            before = text[i + n:i + n + 1] == '"'
+            hides = before and n % 2 == 1
+            word.append("\\" * (n // 2 if before else n) + ('"' if hides else ""))
+            i += n + hides
+            continue
+        if ch == quote:
             quote = ""
         elif not quote and (ch == '"' or single and ch == "'"):
             quote = ch
@@ -138,6 +142,15 @@ VALUE = {"python": {"-W", "-X"}, "node": {"-r", "--require", "--import", "--load
                         "-configurationname", "-workingdirectory", "-wd", "-settingsfile", "-custompipename"}}
 
 
+# options that stand alone. After any other one the next word may be its value, so then no name is shown at all
+ALONE = {"python": r"-[bBdEiIOPqsSuvx]+|--",
+         "bash": r"-[abefhiklmnprtuvxBCEHPT]+|--|--(login|norc|noprofile|posix|verbose|restricted|noediting)",
+         "node": r"--|-i|--no-[\w-]+|--[\w-]+=.*|--inspect(-brk|-wait)?|--watch|--test|--expose[-_]gc|--enable-source-maps|--harmony|--interactive"
+                 r"|--preserve-symlinks(-main)?|--trace-(warnings|deprecation|uncaught|exit|gc)|--throw-deprecation|--pending-deprecation"
+                 r"|--cpu-prof|--heap-prof|--prof|--abort-on-uncaught-exception|--use-system-ca"
+                 r"|--experimental-(vm-modules|strip-types|transform-types|sqlite|websocket|wasm-modules|import-meta-resolve|worker|fetch|permission)"}
+
+
 def _script_in(host, args, depth=0):
     """Which script does this host run? Only the word in the script's own place counts. A file that is
     merely handed to a program is private: it is somebody's data, not the name of the program."""
@@ -170,6 +183,8 @@ def _script_in(host, args, depth=0):
             return _command(words[i + 1][0], depth) if rest else ""
         elif not w.startswith("-"):
             return _named(w)
+        elif host in ALONE and w not in VALUE[host] and not re.fullmatch(ALONE[host], w):
+            return ""                                                   # "python -" and "bash -s" get their script from somewhere else
         i += 2 if (low if host == "powershell" else w) in VALUE.get(host, ()) else 1
     return ""
 

@@ -47,9 +47,13 @@ def shown(cmd, full):
     if full:
         return re.sub(r"\s+", " ", clean(cmd))[:170]
     words = [w for w, _ in H._words(cmd, True)[1:]]     # one word per value, or a word inside it could pass for an option
+    sure = {w for w, _ in H._words(cmd)}                # programs do not agree on 'single quotes', so it has to be a word both ways
     names, rest = [], 0
     for w in words:
-        m = re.match(r"--[A-Za-z][\w-]*(?==|$)", w) or (re.match(r"-[A-Za-z]+$", w) if w.lower() in WHOLE else re.match(r"-[A-Za-z]", w))
+        if w not in sure:
+            rest += 1
+            continue
+        m =re.match(r"--[A-Za-z][\w-]*(?==|$)", w) or (re.match(r"-[A-Za-z]+$", w) if w.lower() in WHOLE else re.match(r"-[A-Za-z]", w))
         if m:
             names.append(m.group(0))
         rest += not m or m.group(0) != w

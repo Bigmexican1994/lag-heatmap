@@ -28,11 +28,11 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 
 def once(cmd):
-    """(seconds, exit code, fingerprint of what it printed, how much it printed). Errors are kept apart
-    from the answer, so a command that only complains can never pass for one that answered."""
+    """(seconds, exit code, fingerprint of what it printed, how much it printed, fingerprint of its error stream).
+    Errors are kept apart from the answer, so a command that only complains can never pass for one that answered."""
     t = time.perf_counter()
     r = subprocess.run(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=0x08000000 if sys.platform == "win32" else 0)
-    return time.perf_counter() - t, r.returncode, hashlib.sha256(r.stdout).hexdigest(), len(r.stdout)
+    return time.perf_counter() - t, r.returncode, hashlib.sha256(r.stdout).hexdigest(), len(r.stdout), hashlib.sha256(r.stderr).hexdigest()
 
 
 def luck(b, a, rng, tries=10000):
@@ -79,6 +79,7 @@ def main():
     ap.add_argument("--unit", default="s")
     ap.add_argument("--floor", type=float, default=0.03)
     ap.add_argument("--same-output", action="store_true", help="fail if the two print different things")
+    ap.add_argument("--answer-only", action="store_true", help="with --same-output: leave the error stream out of it")
     x = ap.parse_args()
     rng = random.Random(1)
     if x.numbers:
@@ -88,10 +89,11 @@ def main():
     if not (x.before and x.after):
         ap.error("give --before and --after, or --numbers")
     cmds, times, outs = {"b": x.before, "a": x.after}, {"b": [], "a": []}, {"b": set(), "a": set()}
-    printed = False
+    printed, errs = False, {"b": set(), "a": set()}
     for turn in range(x.n + 1):
         for k in rng.sample("ba", 2):
-            t, code, h, size = once(cmds[k])
+            t, code, h, size, e = once(cmds[k])
+            errs[k].add(e)
             if code:
                 sys.exit("STOPPED: the %s command failed with exit code %d. A fast failure is not a speedup." % ("before" if k == "b" else "after", code))
             outs[k].add(h)                                  # every answer counts, the first one too
@@ -104,6 +106,10 @@ def main():
                 sys.exit("STOPPED: the %s way does not print the same thing every time, so nobody can say that the answer is the same. Take the clock, the counter or the random part out of what it prints." % who)
         if outs["b"] != outs["a"]:
             sys.exit("STOPPED: the new way prints something DIFFERENT from the old way. It is not the same job, so its time does not count.")
+        if errs["b"] != errs["a"] and not x.answer_only:
+            if min(len(errs["b"]), len(errs["a"])) == 1:
+                sys.exit("STOPPED: the answer is the same, but what the two write to the error stream is not, and some programs report there. Look at both. If it does not matter, add --answer-only.")
+            print("NOTE: what they write to the error stream changes every run, so that part was not compared.")
         print("same answer both ways: yes" if printed else "same answer both ways: NOT CHECKED. Neither command prints anything, so compare what they write")
     judge(times["b"], times["a"], "s", x.floor, rng)
     return 0
