@@ -18,14 +18,17 @@ def main():
     end = time.time() + float(sys.argv[1] if len(sys.argv) > 1 else 20)
     sec, worst, n, late20 = int(time.time()), 0.0, 0, 0
     print("time,worst_late_ms,over_20ms,wakeups")
+    line = lambda: print("%s,%.1f,%d,%d" % (time.strftime("%H:%M:%S"), worst, late20, n), flush=True)
     while time.time() < end:
         t = time.perf_counter()
         time.sleep(0.004)
         late = (time.perf_counter() - t) * 1000 - 4
         worst, n, late20 = max(worst, late), n + 1, late20 + (late > 20)
         if int(time.time()) != sec:
-            print("%s,%.1f,%d,%d" % (time.strftime("%H:%M:%S"), worst, late20, n), flush=True)
+            line()
             sec, worst, n, late20 = int(time.time()), 0.0, 0, 0
+    if n:                                           # the last bit of a second can hold the worst one
+        line()
 
 
 if __name__ == "__main__":

@@ -77,7 +77,7 @@ python scripts/bench.py --before "python examples/old.py" --after "python exampl
 same answer both ways: yes
 before: middle 0.1338 s (best 0.1212, worst 0.1419, 15 runs)
 after:  middle 0.0562 s (best 0.05469, worst 0.06885, 15 runs)
-before / after = 2.38x, 95% range 2.27x to 2.49x | luck alone separates them this well 0.01% of the time
+before / after = 2.38x, 95% range 2.27x to 2.49x | luck alone separates them this well less than 0.01% of the time
 VERDICT: FASTER
 ```
 
@@ -91,10 +91,10 @@ VERDICT: FASTER
 
 | What really happened | What `bench.py` said |
 |---|---|
-| Nothing changed | called it different 18 of 2,000 times (0.9%) |
-| 5% faster | caught it 33% of the time |
-| 10% faster | caught it 88% of the time |
-| 25% faster | caught it 99.6% of the time |
+| Nothing changed | called it different 14 of 2,000 times (0.7%) |
+| 5% faster | caught it 32% of the time |
+| 10% faster | caught it 90% of the time |
+| 25% faster | caught it 500 of 500 times |
 
 So a FASTER is worth believing, and a small real gain can still come back as NO REAL DIFFERENCE. Give it more runs (`-n 40`) when a few percent matter.
 

@@ -1,6 +1,6 @@
 """How often is bench.py fooled, and how often does it catch a real speedup? Simulated timings, fixed seed.
 
-    python tests/luck.py            about a minute
+    python tests/luck.py            a few seconds
 
 Each simulated run takes 100 ms with 5% of noise, and one run in ten is hit by a busy moment that adds
 up to 60%. 15 runs a side, the default. The rule is the one bench.py uses. The test fails if identical code
@@ -20,7 +20,7 @@ def said_different(rng, faster):
         return [ms * rng.gauss(1, 0.05) * (1 + (rng.random() < 0.1) * rng.uniform(0, 0.6)) for _ in range(15)]
     b, a = runs(100.0), runs(100.0 * (1 - faster))
     mb, ma = statistics.median(b), statistics.median(a)
-    p, lean = bench.luck(b, a, rng, tries=2000)
+    p, lean = bench.luck(b, a)
     return abs(mb - ma) > 0.03 * mb and p < 0.01 and (lean > 0) == (mb > ma)
 
 

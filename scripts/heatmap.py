@@ -218,6 +218,7 @@ def _command(text, depth, shell):
         quote = ("" if ch == quote else quote) if quote else ch if ch in "\"'" else ""
         pieces[-1][0] += ch
     for piece, called in pieces:                                        # called: PowerShell's & "one path", never a whole command
+        piece = re.sub(r"^[\s(@]*\(", "", piece)                         # (echo.text & more): what stands in brackets is a command like any other
         words, title = _words(piece, True), False
         while words and (words[0][0].lower() in ("", "@", "@call", "call", ".", "{", "(", "try", "exec", "source", "start", "env", "nohup") or re.fullmatch(r"\w+=[^\s$`(]*", words[0][0])
                          or words[0][0].lower() in START or words[0][0].lower() in START_VALUE):
@@ -300,14 +301,14 @@ def spread(row, work, a, b, every, cols):
 
 def watch(seconds, every, look):
     """Looks every `look` seconds (most helper programs live under one second) and adds up per `every`."""
-    label, rows, starts = {}, collections.defaultdict(collections.Counter), collections.Counter()
+    label, itself, rows, starts = {}, {}, collections.defaultdict(collections.Counter), collections.Counter()
     io, by_pid, look_cost = collections.Counter(), collections.Counter(), []
 
     def tag(k, v, snap, ids):
         if k in label:
             return label[k]
         low = v[0].lower()
-        lab = label_of(v[0], command_line(k[0]) if low in SCRIPT_HOSTS else "")
+        lab = itself[k] = label_of(v[0], command_line(k[0]) if low in SCRIPT_HOSTS else "")
         if low == "conhost.exe" or (low in HOSTS and lab.lower() == low[:-4]):
             pk = ids.get(v[1])                      # who started it. Ids get reused: the parent must be older
             if pk and pk != k and pk[1] <= k[1]:
@@ -331,10 +332,12 @@ def watch(seconds, every, look):
         now = time.time()
         ids = {k[0]: k for k in cur}
         for k, v in cur.items():
+            tag(k, v, cur, ids)                         # all the names first: Windows lists a child before its parent, too
+        for k, v in cur.items():
             base = prev.get(k)
             lab = tag(k, v, cur, ids)
             boss = ids.get(v[1])                        # cmd /c python x.py is two programs, and one start of x.py
-            again = boss and boss != k and boss[1] <= k[1] and label.get(boss) == lab and cur[boss][0].lower() != v[0].lower()
+            again = boss and boss != k and boss[1] <= k[1] and itself[boss] == itself[k] and cur[boss][0].lower() != v[0].lower()
             if base is None and k[1] / 1e7 - EPOCH > t0 - 1 and v[0].lower() != "conhost.exe" and not again:      # the console helper only tags along
                 starts[lab] += 1
             d = v[2] - (base[2] if base else 0.0)
@@ -396,7 +399,7 @@ def page(d, m, top, title):
             part = d["rows"][lab][c * merge:(c + 1) * merge]
             v = sum(part) / len(part)
             b = sum(v >= e for e in EDGES)
-            s.append('<rect class="c%d" x="%d" y="%d" width="%d" height="%d" rx="2"><title>%s\n%d to %d s: %.2f cores</title></rect>' % (
+            s.append('<rect class="c%d" x="%d" y="%d" width="%d" height="%d" rx="2"><title>%s\n%.4g to %.4g s: %.2f cores</title></rect>' % (
                 b, L + c * W, y, W - 2, H - 2, html.escape(lab), c * merge * d["seconds"] / n, min(n, (c + 1) * merge) * d["seconds"] / n, v))
         s.append('<text class="num" x="%d" y="%d">%.2f</text>' % (L + cols * W + 8, y + 14, d["cores"][lab]))
     s.append('<text class="ax" x="%d" y="16">0 s</text><text class="ax" x="%d" y="16" text-anchor="end">%d s</text><text class="ax" x="%d" y="16">cores</text></svg>' % (

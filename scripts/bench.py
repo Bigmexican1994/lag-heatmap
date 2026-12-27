@@ -7,8 +7,8 @@
 The two are run turn by turn in a shuffled order, so a busy moment on the PC hits both alike, and the
 first run of each is thrown away (cold disk). Then:
   speedup     median before / median after, with a 95% range (bootstrap, 5,000 resamples)
-  luck        how often shuffling the labels alone would separate the two this well (permutation
-              test on ranks)
+  luck        how often dealing the labels out at random would separate the two this well
+              (permutation test on ranks. Every way to deal them is counted, none is guessed)
 VERDICT is FASTER or SLOWER only when luck is under 1 in 100, the gap is over --floor (3%), and the
 middle run and the ranks point the same way. Anything else is NO REAL DIFFERENCE, and the change
 should come back out.
@@ -37,40 +37,52 @@ def once(cmd):
     return time.perf_counter() - t, r.returncode, hashlib.sha256(r.stdout).hexdigest(), len(r.stdout), hashlib.sha256(r.stderr).hexdigest()
 
 
-def luck(b, a, rng, tries=10000):
+def luck(b, a):
     """Permutation test on ranks: put all readings in order, then ask how often dealing the labels out
     at random would separate the two groups this well. Ranks, so one freak slow run cannot decide it.
-    Returns (that chance, lean). lean over 0 = the new way tends to be the faster one."""
-    both = sorted(b + a)
-    rank = {v: (both.index(v) + len(both) - 1 - both[::-1].index(v)) / 2.0 for v in set(both)}     # ties share a rank
-    r = [rank[v] for v in b + a]
-    n, mid = len(b), len(b) * (len(both) - 1) / 2.0
-    lean = sum(r[:n]) - mid
-    seen, hits = abs(lean), 0
-    for _ in range(tries):
-        rng.shuffle(r)
-        hits += abs(sum(r[:n]) - mid) >= seen - 1e-9
-    return (hits + 1) / (tries + 1), lean
+    Returns (that chance, lean). lean over 0 = the new way tends to be the faster one.
+    Counted exactly, so the order of the readings does not matter. Only two big files with hundreds of readings
+    each are too much for that. Then the bell curve does it, which is as good with that many."""
+    both, twice = sorted(b + a), {}
+    for i, v in enumerate(both):                            # twice the rank, so that ties that share one stay whole numbers
+        twice.setdefault(v, [i, i])[1] = i
+    r = [sum(twice[v]) for v in both]
+    n, total = len(b), len(both)
+    lean = sum(sum(twice[v]) for v in b) - n * (total - 1)
+    k = min(n, total - n)
+    if k * total > 6000:
+        ties = sum((hi - lo + 1) ** 3 - (hi - lo + 1) for lo, hi in twice.values())
+        spread = n * (total - n) / 3.0 * (total + 1 - ties / (total * (total - 1.0)))
+        return (math.erfc(max(0, abs(lean) - 1) / math.sqrt(2 * spread)) if spread > 0 else 1.0), lean / 2.0
+    size = math.comb(total, k).bit_length() // 8 + 1        # one long number per group size: its digits say how many ways lead to each sum
+    ways = [1] + [0] * k
+    for x in r:
+        for j in range(k, 0, -1):
+            ways[j] += ways[j - 1] << 8 * size * x
+    digits, mid = ways[k].to_bytes((sum(r) + 1) * size, "little"), k * (total - 1)
+    hits = sum(int.from_bytes(digits[s * size:(s + 1) * size], "little") for s in range(sum(r) + 1) if abs(s - mid) >= abs(lean))
+    return hits / math.comb(total, k), lean / 2.0
 
 
 def judge(b, a, unit, floor, rng):
+    b, a = sorted(b), sorted(a)                             # the order they came in says nothing
     mb, ma = st.median(b), st.median(a)
     ratio = min(b + a) > 0                                  # nothing can be "x times" as much as zero
     boots = sorted(st.median(rng.choices(b, k=len(b))) / max(st.median(rng.choices(a, k=len(a))), 1e-12) for _ in range(5000))
     lo, hi = boots[125], boots[4874]
-    p, lean = luck(b, a, rng)
+    p, lean = luck(b, a)
     print("before: middle %.4g %s (best %.4g, worst %.4g, %d runs)" % (mb, unit, min(b), max(b), len(b)))
     print("after:  middle %.4g %s (best %.4g, worst %.4g, %d runs)" % (ma, unit, min(a), max(a), len(a)))
     print(("before / after = %.2fx, 95%% range %.2fx to %.2fx" % (mb / ma, lo, hi) if ratio else "before minus after = %.4g %s (there is a zero in it, so no \"times faster\")" % (mb - ma, unit))
-          + " | luck alone separates them this well %.2f%% of the time" % (100 * p))
+          + " | luck alone separates them this well %s of the time" % ("%.2f%%" % (100 * p) if p >= 0.0001 else "less than 0.01%"))
     agree = (lean > 0) == (mb > ma)         # the middle run can say faster while most runs got slower
     real = p < 0.01 and abs(mb - ma) > floor * abs(mb) * (1 + 1e-9) and agree       # the last digits are only rounding
     word = ("FASTER" if ma < mb else "SLOWER") if real else "NO REAL DIFFERENCE"
     print("VERDICT: " + word + ("" if real else ". Take the change back out, or measure more runs."))
     if p < 0.01 and not agree:
         print("(the middle run and the rest of the runs point opposite ways, so neither side wins)")
-    if math.comb(len(b) + len(a), len(b)) < 200:            # so few ways to deal them out that even the best one is not rare
-        print("(with so few runs the luck test cannot reach 1 in 100: use at least 8 a side)")
+    if p >= 0.01 and math.comb(len(b) + len(a), len(b)) < 200:         # so few ways to deal them out that even the best one is hardly rare
+        print("(with so few runs the luck test can hardly reach 1 in 100: use at least 8 a side)")
     return word
 
 

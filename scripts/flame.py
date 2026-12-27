@@ -69,7 +69,7 @@ def tell_apart(frames):
         name, same = file(f), urls[file(f)]
         out[nid] = (f["functionName"] or "(anonymous)", name + (" #%d" % (same.index(which(f)) + 1) if len(same) > 1 and which(f) in same else "")
                     + (", loaded %d times" % len(copies[f["functionName"], which(f), f["lineNumber"], f.get("columnNumber", 0)]) if f["url"] and len(copies[f["functionName"], which(f), f["lineNumber"], f.get("columnNumber", 0)]) > 1 else ""),
-                    "line %d" % (f["lineNumber"] + 1) + (", column %d" % (f.get("columnNumber", 0) + 1) if len(columns[f["functionName"], which(f), f["lineNumber"]]) > 1 else ""))
+                    "" if f["lineNumber"] < 0 else "line %d" % (f["lineNumber"] + 1) + (", column %d" % (f.get("columnNumber", 0) + 1) if len(columns[f["functionName"], which(f), f["lineNumber"]]) > 1 else ""))
     return out
 
 
@@ -88,7 +88,7 @@ def read_cpuprofile(path):
         while nid in nodes:
             f = nodes[nid]["callFrame"]
             if f["functionName"] != "(root)":
-                stack.append("%s (%s, starts at %s)" % known[nid])
+                stack.append(("%s (%s, starts at %s)" if known[nid][2] else "%s (%s)%s") % known[nid])       # Node's own parts have no line
             nid = parent.get(nid)
         if stack and not stack[-1].startswith(("(idle) (native", "(program) (native")):
             stack = tuple(reversed(stack))

@@ -1,6 +1,11 @@
 """Runs every script for real and checks what it says. No test framework needed:  python tests/smoke.py"""
+import contextlib
+import io
+import itertools
 import json
+import math
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -207,7 +212,21 @@ with tempfile.TemporaryDirectory() as T:
     said = [run("bench.py", "--numbers", p(f), p("ones.txt")) for f in ("nan.txt", "empty.txt", "word.txt")]
     check("bench: a reading that is no number is refused", all(c != 0 and "STOPPED" in o and "Traceback" not in o for c, o in said), str(said))
     code, out = run("bench.py", "--numbers", p("four.txt"), p("ten.txt"))
-    check("bench: four against ten can be told, and it does not say the opposite", "VERDICT: FASTER" in out and "cannot reach" not in out, out)
+    check("bench: four against ten can be told, and it does not say the opposite", "VERDICT: FASTER" in out and "hardly reach" not in out, out)
+    import bench
+    deal = lambda b, a: (lambda all_, n: sum(abs(sum(x) - n * sum(all_) / len(all_)) >= abs(sum(all_[:n]) - n * sum(all_) / len(all_)) - 1e-9 for x in itertools.combinations(all_, n)) / float(math.comb(len(all_), n)))(
+        [sum(w < v for w in b + a) + sum(w <= v for w in b + a) for v in b + a], len(b))
+    pairs = [([2] * 6 + [1] * 4, [1] * 10), ([1] * 4 + [2] * 6, [1] * 10), ([1] * 10, [2] * 6 + [1] * 4), ([100] * 4, [50] * 5), ([1, 5, 3, 8], [2, 2, 9, 4, 7]), ([3], [1, 2]), ([4, 4], [4, 4])]
+    check("bench: the luck number is exact, whatever the order", all(abs(bench.luck(b, a)[0] - deal(b, a)) < 1e-12 for b, a in pairs), str([(bench.luck(b, a)[0], deal(b, a)) for b, a in pairs]))
+    big = [[random.Random(s).gauss(m, 5) for _ in range(76)] for s, m in ((1, 100), (2, 102))]
+    exact, k = bench.luck(big[0][:38], big[1][:38])[0], bench.luck(*big)[0]
+    check("bench: with hundreds of readings it goes on, just as strict", 0 < k < exact < 1, str((exact, k)))
+    for f, t in (("ties.txt", "2 " * 6 + "1 " * 4), ("ones10.txt", "1 " * 10), ("four100.txt", "100 " * 4), ("five50.txt", "50 " * 5)):
+        open(p(f), "w").write(t)
+    code, out = run("bench.py", "--numbers", p("ties.txt"), p("ones10.txt"))
+    check("bench: 1.08% luck is not under 1 in 100", "NO REAL DIFFERENCE" in out and "1.08%" in out, out)
+    code, out = run("bench.py", "--numbers", p("four100.txt"), p("five50.txt"))
+    check("bench: it never says FASTER and that it cannot tell", "VERDICT: FASTER" in out and "1 in 100" not in out, out)
     for b, a, word in (("ones.txt", "zeros.txt", "FASTER"), ("zeros.txt", "ones.txt", "SLOWER"), ("zeros.txt", "zeros.txt", "NO REAL DIFFERENCE")):
         code, out = run("bench.py", "--numbers", p(b), p(a), "--unit", "cores")
         check("bench: %s to %s is %s, and never so many times as fast" % (b[:-4], a[:-4], word), code == 0 and "VERDICT: " + word in out and "x, 95" not in out, out)
@@ -225,6 +244,8 @@ with tempfile.TemporaryDirectory() as T:
 
     code, out = run("stall.py", "2.5")
     check("stall: prints a line a second", len(re.findall(r"^\d\d:\d\d:\d\d,[\d.]+,\d+,\d+$", out, re.M)) >= 1, out)
+    code, out = run("stall.py", "0.3")
+    check("stall: the last bit of a second is told, too", len(re.findall(r"^\d\d:\d\d:\d\d,[\d.]+,\d+,\d+$", out, re.M)) >= 1, out)
 
     if WIN:
         sys.path.insert(0, S)
@@ -262,7 +283,8 @@ with tempfile.TemporaryDirectory() as T:
                   ("powershell.exe", r"powershell -c $ErrorActionPreference = 'Stop'; & 'C:\my jobs\z.ps1'", r"my jobs\z.ps1"),
                   ("cmd.exe", r'cmd /c start /min "SECRET1.py" C:\a\new.py', r"a\new.py"), ("cmd.exe", r'cmd /c start /wait /d C:\x "SECRET1.py" C:\a\new.py', r"a\new.py"),
                   ("powershell.exe", r"powershell -c $x = first.ps1; .\SECRET1.ps1", "powershell"),
-                  ("cmd.exe", "cmd /c echo.SECRET1.py", "cmd"), ("cmd.exe", "cmd /c echo:SECRET1.py", "cmd"),
+                  ("cmd.exe", "cmd /c echo.SECRET1.py", "cmd"), ("cmd.exe", "cmd /c (echo.SECRET1.py & echo.done)", "cmd"), ("cmd.exe", "cmd /c @((echo.SECRET1.py) & x)", "cmd"), ("cmd.exe", r"cmd /c (python C:\a\jobs\x.py & echo y)", r"jobs\x.py"),
+                  ("cmd.exe", "cmd /c echo:SECRET1.py", "cmd"),
                   ("cmd.exe", "cmd /c python -m unittest SECRET1", "python -m unittest"), ("powershell.exe", "powershell -c \"'SECRET1 notes.ps1'\"", "powershell")]
         got = [heatmap.label_of(n, c) for n, c, _ in shells]
         check("heatmap: every shell is read by its own rules", got == [w for _, _, w in shells], str(got))
@@ -330,6 +352,37 @@ with tempfile.TemporaryDirectory() as T:
         seen = heatmap.watch(1, 1, 0.1)["starts"]
         heatmap.snapshot, heatmap.command_line = real
         check("heatmap: a script behind cmd /c is one start, not two or three", seen == {r"a\old.py": 1}, str(seen))
+        def world(new, cmds, every=0):
+            """Starts counted while these programs show up. every: another one of the last kind at every look."""
+            looks, born = [0], int((time.time() + heatmap.EPOCH) * 1e7)
+            def pretend():
+                looks[0] += 1
+                rows = [((1, 1), ("explorer.exe", 0, 0.0, 1, 0)), ((60, 5), ("powershell.exe", 1, 0.0, 1, 0))]
+                if looks[0] > 3:
+                    rows += [((i, born + age), (name, up, 0.0, 1, 0)) for i, age, name, up in new]
+                return dict(rows)
+            heatmap.snapshot, heatmap.command_line = pretend, lambda pid: cmds.get(pid, "")
+            try:
+                return heatmap.watch(1, 1, 0.1)["starts"]
+            finally:
+                heatmap.snapshot, heatmap.command_line = real
+        seen = world([(51, 5, "python.exe", 50), (50, 0, "cmd.exe", 1)], {50: r"cmd /c python C:\a\old.py", 51: r"python C:\a\old.py"})
+        check("heatmap: the same when Windows lists the child first", seen == {r"a\old.py": 1}, str(seen))
+        seen = world([(70 + i, i, "git.exe", 60) for i in range(3)], {60: "powershell"})
+        check("heatmap: three starts of git from an open window are three", sum(seen.values()) == 3, str(seen))
+        real_ = heatmap.snapshot, heatmap.command_line, sys.argv, time.sleep
+        born, turn = int((time.time() + heatmap.EPOCH) * 1e7), [0]
+        def pretend():
+            turn[0] += 1
+            return dict([((1, 1), ("explorer.exe", 0, 0.0, 1, 0))] + [((50, born), ("cmd.exe", 1, 0.0, 1, 0)), ((51, born + 5), ("python.exe", 1, 0.0, 1, 0))] * (turn[0] > 1))
+        heatmap.snapshot, heatmap.command_line = pretend, lambda pid: {50: r"cmd /c python C:\a\old.py", 51: r"python -u C:\a\old.py"}.get(pid, "")
+        sys.argv, said = ["starts.py", "--seconds", "0.2", "--who", "cmd.exe"], io.StringIO()
+        with contextlib.redirect_stdout(said):
+            starts.main()
+        heatmap.snapshot, heatmap.command_line, sys.argv, _ = real_
+        check("starts: --who cmd.exe leaves out a Python with the same label", [float(x) <= 300 for x in re.findall(r"^ *(\d+) .*old\.py", said.getvalue(), re.M)] == [True] and "-u" not in said.getvalue(), said.getvalue())
+        half = heatmap.page({"cores": {"x": 1.0}, "cols": 4, "rows": {"x": [1, 1, 1, 1]}, "seconds": 2.0, "procs": 1, "mem": {}, "starts": {}}, heatmap.machine(), 5, "t")
+        check("heatmap: half a second is not shown as 0", "0.5 to 1 s" in half and "0 to 0 s" not in half, "")
         old = json.load(open(p("heatmap-h1.json"), encoding="utf-8"))
         json.dump(old, open(p("heatmap-h3.json"), "w", encoding="utf-8"))
         code, out = run("heatmap.py", "--seconds", "8", "--out", T, "--name", "h3", "--compare", p("heatmap-h3.json"))

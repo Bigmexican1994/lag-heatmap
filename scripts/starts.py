@@ -113,18 +113,19 @@ def main():
             kids[k] = (v[2], now)
     dur = time.time() - t0
     groups = collections.defaultdict(list)
+    want = a.who.lower()
     for k, (cpu, last) in kids.items():
-        chain, p = [], known[k][2]
+        chain, p, names = [], known[k][2], [known[k][0]]
         while p and p in known and len(chain) < 6:
             chain.append(known[p][1])
+            names.append(known[p][0])
             p = known[p][2]
+        if want and want not in " ".join([known[k][1]] + chain + names).lower():
+            continue                                    # program by program: cmd and the python behind it can have the same label
         groups[(known[k][1], " < ".join(chain) or "(whoever started it is gone)")].append((k, cpu, last - (k[1] / 1e7 - H.EPOCH)))
     print("%d programs started in %.0f s = %.0f a minute, %.2f cores spent by them" % (len(kids), dur, 60 * len(kids) / dur, sum(c for c, _ in kids.values()) / dur))
     print("\n%9s %7s %8s  %s" % ("a minute", "cores", "life ms", "what  <  who started it  <  who started that"))
-    want = a.who.lower()
     for (lab, chain), rs in sorted(groups.items(), key=lambda kv: -len(kv[1])):
-        if want and want not in " ".join([lab, chain] + [known[r[0]][0] for r in rs]).lower():
-            continue
         if not want and (len(rs) < 2 or lab == "conhost"):      # conhost only ever tags along
             continue
         print("%9.0f %7.3f %8.0f  %s  <  %s" % (60 * len(rs) / dur, sum(r[1] for r in rs) / dur, 1000 * statistics.median(max(r[2], 0) for r in rs), lab, chain))
