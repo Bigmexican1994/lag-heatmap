@@ -91,9 +91,35 @@ def words_of(cmd):
 
 
 def _words(text, single=False):
-    """[(word, where it starts)]. single: 'single quotes' count too, as they do inside PowerShell and bash."""
-    pat = r'"((?:\\"|[^"])*)"|' + (r"'([^']*)'" if single else r"(\0)") + r"|(\S+)"
-    return [(next(x for x in m.groups() if x is not None).replace('\\"', '"'), m.start()) for m in re.finditer(pat, text)]
+    """[(word, where it starts)]. single: 'single quotes' count too, as they do inside PowerShell and bash.
+    A quote can start in the middle of a word: --note="two words" is one word."""
+    out, word, at, quote, i = [], [], None, "", 0
+    while i < len(text):
+        ch = text[i]
+        if at is None and not ch.isspace():
+            at = i
+        if text[i:i + 2] == '\\"' and quote != "'":
+            word.append('"')
+            i += 1
+        elif ch == quote:
+            quote = ""
+        elif not quote and (ch == '"' or single and ch == "'"):
+            quote = ch
+        elif ch.isspace() and not quote:
+            if at is not None:
+                out.append(("".join(word), at))
+            word, at = [], None
+        else:
+            word.append(ch)
+        i += 1
+    if at is not None:
+        out.append(("".join(word), at))
+    return out
+
+
+# what may stand between "start" and the program it starts. The second set is followed by a value
+START = {"/min", "/max", "/b", "/i", "/w", "/wait", "/low", "/normal", "/high", "/realtime", "/abovenormal", "/belownormal", "/shared", "/separate"}
+START_VALUE = {"/d", "/node", "/affinity", "/machine"}
 
 
 def _named(w):
@@ -164,8 +190,9 @@ def _command(text, depth):
     for piece in pieces:
         words = _words(piece, True)
         while words and (words[0][0].lower() in ("", "@", "@call", "call", ".", "{", "(", "try", "exec", "source", "start", "env", "nohup") or re.fullmatch(r"\w+=\S*", words[0][0])
-                         or words[0][0].startswith("/") and not _named(words[0][0])):
-            words.pop(0)
+                         or words[0][0].lower() in START or words[0][0].lower() in START_VALUE):
+            if words.pop(0)[0].lower() in START_VALUE and words:
+                words.pop(0)
         if not words:
             continue
         if " " in words[0][0] and not _named(words[0][0]):              # a whole command inside quotes

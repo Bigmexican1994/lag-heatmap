@@ -94,11 +94,10 @@ def main():
             t, code, h, size = once(cmds[k])
             if code:
                 sys.exit("STOPPED: the %s command failed with exit code %d. A fast failure is not a speedup." % ("before" if k == "b" else "after", code))
-            if not turn:
-                continue                                    # the first run of each is only a warm-up
-            times[k].append(t)
-            outs[k].add(h)
+            outs[k].add(h)                                  # every answer counts, the first one too
             printed = printed or size > 0
+            if turn:
+                times[k].append(t)                          # but the first time does not: it is only a warm-up
     if x.same_output:
         for k, who in (("b", "old"), ("a", "new")):
             if len(outs[k]) > 1:

@@ -40,13 +40,16 @@ def read_folded(path):
 
 
 def file_of(url):
-    """Only the file name out of a web address. The rest of it can hold a name, a password or a token."""
+    """Only the name of the script. The rest of a web address can hold a name, a password or a token, and so
+    can its last part (/reset/<token>), so from the web only a real script or page name is copied."""
     if not url:
         return "native"
     if url.split(":", 1)[0] in ("data", "blob", "javascript"):
         return "inline"
     path = re.sub(r"^[A-Za-z][\w+.-]*://[^/?#]*", "", re.split(r"[?#]", url)[0])
-    return re.split(r"[/\\]", path.rstrip("/"))[-1] or "page"
+    last = re.split(r"[/\\]", path.rstrip("/"))[-1]
+    web = "://" in url and not url.lower().startswith("file:")
+    return "page" if not last or web and not re.fullmatch(r"[\w.@+-]{1,80}\.(?:[mc]?[jt]s|[jt]sx|vue|svelte|html?|css|wasm|php|aspx?)", last, re.I) else last
 
 
 def read_cpuprofile(path):
@@ -63,9 +66,9 @@ def read_cpuprofile(path):
         while nid in nodes:
             f = nodes[nid]["callFrame"]
             if f["functionName"] != "(root)":
-                stack.append("%s (%s:%d)" % (f["functionName"] or "(anonymous)", file_of(f["url"]), f["lineNumber"] + 1))
+                stack.append("%s (%s, starts at line %d)" % (f["functionName"] or "(anonymous)", file_of(f["url"]), f["lineNumber"] + 1))
             nid = parent.get(nid)
-        if stack and stack[-1] not in ("(idle) (native:0)", "(program) (native:0)"):
+        if stack and not stack[-1].startswith(("(idle) (native", "(program) (native")):
             stack = tuple(reversed(stack))
             if ticks:                                       # the profile says which LINES the time went to
                 for t in ticks:
@@ -87,7 +90,9 @@ def draw(stacks, title, note):
             node["n"] += n
     W, H, out = 1180.0, 19, []
 
-    def walk(node, x, lvl):
+    todo = [(root, 0.0, 0)]
+    while todo:                                     # a list, not a function that calls itself: stacks can be thousands deep
+        node, x, lvl = todo.pop()
         for name, k in sorted(node["kids"].items(), key=lambda kv: -kv[1]["n"]):
             w = W * k["n"] / total
             if w >= 1.5:
@@ -96,9 +101,8 @@ def draw(stacks, title, note):
                 text = html.escape(name[:int(w / 6.6)]) if w > 40 else ""
                 out.append('<g><title>%s\n%.1f%% of the time</title><rect class="%s" x="%.1f" y="%d" width="%.1f" height="%d" rx="2"/><text class="t%s" x="%.1f" y="%d">%s</text></g>' % (
                     html.escape(name), pct, step, x, lvl * H, max(w - 1.5, 0.8), H - 2, step, x + 5, lvl * H + 13, text))
-                walk(k, x, lvl + 1)
+                todo.append((k, x, lvl + 1))
             x += w
-    walk(root, 0.0, 0)
     css = """:root{color-scheme:light dark}body{margin:0;padding:28px;background:#fff;color:#191919;font:15px/1.5 system-ui,Segoe UI,sans-serif}h1{font-size:22px;margin:0 0 4px}p{color:#666;margin:0 0 16px;max-width:80ch}
 .plot{overflow-x:auto}text{font-size:11.5px;pointer-events:none}.a{fill:#1757ac}.b{fill:#338ced}.c{fill:#9dc8f7}.d{fill:#cce3fd}.ta{fill:#fff}.tb,.tc,.td{fill:#191919}g:hover rect{stroke:#191919;stroke-width:1.5}
 @media(prefers-color-scheme:dark){body{background:#191919;color:#efefef}p{color:#9c9c9c}.d{fill:#0e3d7e}.c{fill:#1757ac}.b{fill:#338ced}.a{fill:#cce3fd}.ta,.tb{fill:#191919}.tc,.td{fill:#efefef}g:hover rect{stroke:#efefef}}"""
@@ -124,19 +128,24 @@ def main():
     if a.mode in ("pid", "run"):
         if a.mode == "run" and not (cmd and (cmd[0].startswith("-") or os.path.isfile(cmd[0]))):
             sys.exit("Which script? Put it after two dashes:  flame.py run -- script.py" if not cmd else "There is no script called " + os.path.basename(cmd[0]) + " here.")
-        raw = os.path.join(a.out, "flame-%s.folded" % a.name)
-        if os.path.exists(raw):                     # never let an old recording pass for a new one
+        done = os.path.join(a.out, "flame-%s.folded" % a.name)
+        tool, raw = spy(), done + ".new"            # an old recording stays until there is a new one, and never passes for it
+        if os.path.exists(raw):
             os.remove(raw)
-        args = [spy(), "record", "--format", "raw", "--nonblocking", "--rate", str(a.rate), "--duration", str(a.seconds), "-o", raw]
+        args = [tool, "record", "--format", "raw", "--nonblocking", "--rate", str(a.rate), "--duration", str(a.seconds), "-o", raw]
         r = subprocess.run(args + (["--pid", a.what] if a.mode == "pid" else ["--", sys.executable] + cmd), capture_output=True, text=True)
         if r.returncode or not os.path.exists(raw):
             sys.exit("py-spy could not read it: " + (r.stderr or r.stdout)[-500:])
-        stacks, note = read_folded(raw), "Python, %d looks a second." % a.rate
+        os.replace(raw, done)
+        stacks, note = read_folded(done), "Python, %d looks a second." % a.rate
         if a.mode == "run" and "Traceback (most recent call last)" in (r.stderr or ""):
             note += " The program CRASHED while it was being watched, so this is only the part before the crash."
             print("CAREFUL: the program crashed while it was being watched. This is only the part before the crash.\n")
     elif a.mode == "cpuprofile":
         stacks, note = read_cpuprofile(a.what), "Node or Chrome CPU profile, idle time left out."
+        if not any(st[-1].startswith("line ") for st in stacks):
+            note += " It has no line by line detail, so it shows which FUNCTION is slow and where that function starts, not the slow line."
+            print("NOTE: this profile has no line by line detail. It shows which FUNCTION is slow and where that function starts, not the slow line.\n")
     else:
         stacks, note = read_folded(a.what), ""
     total = sum(stacks.values())

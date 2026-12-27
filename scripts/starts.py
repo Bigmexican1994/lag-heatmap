@@ -46,10 +46,10 @@ def shown(cmd, full):
     """What is safe to show of a command line."""
     if full:
         return re.sub(r"\s+", " ", clean(cmd))[:170]
-    words = H.words_of(cmd)[1:]
+    words = [w for w, _ in H._words(cmd, True)[1:]]     # one word per value, or a word inside it could pass for an option
     names, rest = [], 0
     for w in words:
-        m = re.match(r"--[A-Za-z][\w-]*", w) or (re.match(r"-[A-Za-z]+$", w) if w.lower() in WHOLE else re.match(r"-[A-Za-z]", w))
+        m = re.match(r"--[A-Za-z][\w-]*(?==|$)", w) or (re.match(r"-[A-Za-z]+$", w) if w.lower() in WHOLE else re.match(r"-[A-Za-z]", w))
         if m:
             names.append(m.group(0))
         rest += not m or m.group(0) != w

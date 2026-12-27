@@ -77,6 +77,8 @@ with tempfile.TemporaryDirectory() as T:
     code, out = run("bench.py", "--before", ex("old.py"), "--after", ex("new.py"), "-n", "6", "--same-output")
     check("bench: the example in the README works", code == 0 and "same answer both ways: yes" in out, out)
 
+    sys.path.insert(0, S)
+    import flame
     # flame.py: stacks from anywhere, and a Node or Chrome profile
     open(p("x.folded"), "w").write("main;load;parse 80\nmain;load 5\nmain;draw 15\n")
     code, out = run("flame.py", "folded", p("x.folded"), "--out", T, "--name", "t")
@@ -94,6 +96,22 @@ with tempfile.TemporaryDirectory() as T:
     check("flame: names the slow line, not where the function starts", re.search(r"where\n +81\.0% .*app\.js:5", out) is not None, out)
     check("flame: nothing private from a web address is copied", "SECRET1" not in out + open(p("flame-y.html"), encoding="utf-8").read(), out)
 
+    # The last part of a web address can be the secret itself (/reset/<token>), so only a real script or page name is copied.
+    ends = [flame.file_of(u) for u in ("https://h/reset/SECRET1", "https://h/u/jane.SECRET1", "https://h/SECRET1/?a=1", "https://SECRET1@h/", "http://h/SECRET1#x")]
+    check("flame: the end of a web address is not copied either", ends == ["page"] * 5, ends)
+    check("flame: real script names still show", [flame.file_of(u) for u in ("file:///C:/x/app.js", "https://h/s/main.9f8a.js?v=3", "node:internal/modules/cjs/loader", r"C:\x\server.mjs", "")] == ["app.js", "main.9f8a.js", "loader", "server.mjs", "native"], "")
+
+    fn2 = {"id": 2, "callFrame": {"functionName": "slow", "url": "file:///a.js", "lineNumber": 9}}
+    json.dump({"nodes": [dict(fn(1, "(root)", [2])), fn2], "samples": [2, 2], "timeDeltas": [5, 5]}, open(p("z.cpuprofile"), "w"))
+    code, out = run("flame.py", "cpuprofile", p("z.cpuprofile"), "--out", T, "--name", "z")
+    check("flame: no line detail, so it says where the function STARTS and does not call it the slow line", "a.js, starts at line 10" in out and "NOTE" in out, out)
+    open(p("deep.txt"), "w").write(";".join("f%d" % i for i in range(5000)) + " 10\na;b 3\n")
+    code, out = run("flame.py", "folded", p("deep.txt"), "--out", T, "--name", "deep")
+    check("flame: 5,000 calls inside each other", code == 0 and os.path.exists(p("flame-deep.html")), out[-300:])
+    open(p("flame-keep.folded"), "w").write("a;b 5\n")
+    code, out = run("flame.py", "run", "--seconds", "1", "--out", T, "--name", "keep", "--", p("not_there.py"))
+    check("flame: a recording that fails leaves the last good one alone", code != 0 and open(p("flame-keep.folded")).read() == "a;b 5\n", out)
+
     code, out = run("flame.py", "run", "--seconds", "1", "--out", T, "--name", "gone", "--", p("not_there.py"), "SECRET123")
     page = p("flame-gone.html")
     check("flame: a failed recording is an error, and no argument is ever copied", code != 0 and not os.path.exists(page) and "SECRET123" not in out, out)
@@ -104,6 +122,11 @@ with tempfile.TemporaryDirectory() as T:
         open(p("dies.py"), "w").write(open(p("hot.py")).read() + "raise SystemError('SECRET123')\n")
         code, out = run("flame.py", "run", "--seconds", "10", "--out", T, "--name", "dies", "--", p("dies.py"))
         check("flame: says so when the program crashed", "crashed" in out and "SECRET123" not in out, out)
+
+    open(p("first.py"), "w").write("import os\nf = %r\nprint(7 if os.path.exists(f) else 8)\nopen(f, 'w').close()\n" % p("flag"))
+    open(p("steady.py"), "w").write("import time\ntime.sleep(.1)\nprint(7)\n")
+    code, out = run("bench.py", "--before", '"%s" "%s"' % (sys.executable, p("steady.py")), "--after", '"%s" "%s"' % (sys.executable, p("first.py")), "-n", "5", "--same-output")
+    check("bench: a wrong FIRST answer counts, warm-up or not", code != 0 and "same answer both ways: yes" not in out, out)
 
     code, out = run("stall.py", "2.5")
     check("stall: prints a line a second", len(re.findall(r"^\d\d:\d\d:\d\d,[\d.]+,\d+,\d+$", out, re.M)) >= 1, out)
@@ -128,6 +151,11 @@ with tempfile.TemporaryDirectory() as T:
                 "curl -u me:SECRET1 x", "t --key sk-SECRET1aaaaaaaaaaaa", "mysql --pwd SECRET1"]
         stuck = ["curl -dSECRET1 https://host", "mysql -pSECRET1 db", "curl -uSECRET1:x y", "tool -tokenSECRET1", "x --password=SECRET1", "powershell -NoProfile -File x.ps1 -Token SECRET1"]
         check("starts: a value glued to its option is not shown", not any("SECRET1" in starts.shown(c, False) for c in stuck) and "-NoProfile" in starts.shown(stuck[-1], False), str([starts.shown(c, False) for c in stuck]))
+        handed = [heatmap.label_of(n, c) for n, c in (("bash.exe", 'bash -c "/usr/bin/cat notes/SECRET1.sh"'), ("bash.exe", "bash -c '/bin/cp a/SECRET1.sh b'"), ("cmd.exe", r"cmd /c /tools/show x\SECRET1.cmd"))]
+        check("heatmap: a file handed to /usr/bin/cat is not the script", "SECRET1" not in "".join(handed), handed)
+        check("heatmap: a script behind start /min still shows", heatmap.label_of("cmd.exe", r'cmd /c start "" /min /b jobs\nightly.cmd') == r"jobs\nightly.cmd", "")
+        said = [starts.shown(c, False) for c in ('git commit --message="fix --SECRET1 now"', "curl --data='a --SECRET1 b' http://x", 'python x.py "see --SECRET1"', 'python x.py "--SECRET1 is private"', 'git commit -m"a --SECRET1"')]
+        check("starts: a word inside a quoted value is not an option", "SECRET1" not in "".join(said) and said[0].startswith("--message"), said)
         asked = []
         real, heatmap.command_line = heatmap.command_line, lambda pid: asked.append(pid) or ""
         heatmap.watch(0.3, 0.1, 0.1)

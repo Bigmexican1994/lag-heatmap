@@ -16,7 +16,7 @@ Guesses about what is slow are usually wrong. The first time this was used, the 
 git clone https://github.com/Bigmexican1994/speed-up "$HOME/.claude/skills/speed-up"
 ```
 
-That line works in PowerShell, Mac and Linux. In the old Command Prompt, put `%USERPROFILE%` where it says `$HOME`.
+That line works in PowerShell, Mac and Linux. In the old Command Prompt, put `%USERPROFILE%` where it says `$HOME`, and write `cd /d` where it says `cd`.
 
 Then start a new Claude Code session and say one of these:
 
@@ -56,6 +56,8 @@ Drawn by the tool from made up numbers. One row per program, one column per seco
 | `flame.py` | Which line of this program is slow? Python, Node or Chrome | Windows, Mac, Linux |
 | `stall.py` | Does this computer freeze for a moment, and how badly? | Windows, Mac, Linux |
 | `bench.py` | Did my change really help, or was it luck? | Windows, Mac, Linux |
+
+`bench.py` and `flame.py run` start your program for real. If it sends, buys, deletes or writes anything, give them a test copy.
 
 Try the last one on the two small scripts in `examples/`:
 

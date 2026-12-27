@@ -28,6 +28,9 @@ animation on screen) was innocent, and a hidden page behind it was burning 60% o
 
 The scripts are in this skill's own folder. Pictures and data land in its `runs/` folder.
 
+**`flame.py run`, `node --cpu-prof` and `bench.py` RUN the program for real.** Read what it does first. Never run one that sends,
+buys, deletes, deploys or writes to live data: watch the copy that is already running (`flame.py pid`), or point it at a test copy.
+
 | What is slow | Do this |
 |---|---|
 | The whole PC, or nobody knows (Windows) | `python scripts/heatmap.py --seconds 90 --compare last` |
@@ -35,10 +38,10 @@ The scripts are in this skill's own folder. Pictures and data land in its `runs/
 | One Python program that is already running | `python scripts/flame.py pid <id>` (the heat map prints the busiest id) |
 | The heat map shows something starting over and over (Windows) | `python scripts/starts.py --seconds 60 --who <name>`: who starts it, and who started that. It shows option names only. `--full` shows more and can miss a secret, so never paste that anywhere |
 | It feels frozen or jerky | `python scripts/stall.py 20`: healthy is 1 to 3 ms late, struggling is 50 and up |
-| One Python script | `python scripts/flame.py run -- script.py` |
+| One Python script | `python scripts/flame.py run -- script.py`. This runs it |
 | Node | `node --cpu-prof app.js`, then `python scripts/flame.py cpuprofile <file>` |
 | A web page or an Electron app | Chrome DevTools profiler, save the profile, then `flame.py cpuprofile`. Count style and layout passes per second too: a hidden page can redraw forever |
-| SQL | The query plan, not a rewrite by eye. Plain `EXPLAIN` is always safe. `EXPLAIN ANALYZE` RUNS the query, and even a SELECT can call a function that changes data. On a live database use it only on a SELECT you have read to the end, functions included. Otherwise use a test copy |
+| SQL | The query plan, not a rewrite by eye. Plain `EXPLAIN` only plans. `EXPLAIN ANALYZE` RUNS the query, and even a SELECT can call a function that changes data. So never use it on a live database: use a test copy, or show the user the query and let them run it |
 | A game | Frame time, not just frames: GPU %, card clock and watts, and what else is using the chip |
 
 Watch while the slowness is happening. A quiet minute explains nothing.
