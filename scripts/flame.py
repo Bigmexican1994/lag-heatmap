@@ -56,14 +56,16 @@ def tell_apart(frames):
     """(name, file, where it starts) for each function, so that no two different ones look the same. Two files can have
     the same name: then each gets a number. And in a packed file everything starts on line 1: then the column is told, too."""
     urls, columns, out = collections.defaultdict(list), collections.defaultdict(set), {}
+    # a script that a program made up itself has only a name, and two of them can have the same one
+    which = lambda f: (f["url"], f.get("scriptId") if f["url"] and not re.match(r"[A-Za-z][\w+.-]*:", f["url"]) else "")
     for f in frames.values():
-        if f["functionName"] != "(root)" and f["url"] not in urls[file_of(f["url"])]:
-            urls[file_of(f["url"])].append(f["url"])
-        columns[f["functionName"], f["url"], f["lineNumber"]].add(f.get("columnNumber", 0))
+        if f["functionName"] != "(root)" and which(f) not in urls[file_of(f["url"])]:
+            urls[file_of(f["url"])].append(which(f))
+        columns[f["functionName"], which(f), f["lineNumber"]].add(f.get("columnNumber", 0))
     for nid, f in frames.items():
-        name, same = file_of(f["url"]), urls[file_of(f["url"])] or [f["url"]]
-        out[nid] = (f["functionName"] or "(anonymous)", name + (" #%d" % (same.index(f["url"]) + 1) if len(same) > 1 and f["url"] in same else ""),
-                    "line %d" % (f["lineNumber"] + 1) + (", column %d" % (f.get("columnNumber", 0) + 1) if len(columns[f["functionName"], f["url"], f["lineNumber"]]) > 1 else ""))
+        name, same = file_of(f["url"]), urls[file_of(f["url"])]
+        out[nid] = (f["functionName"] or "(anonymous)", name + (" #%d" % (same.index(which(f)) + 1) if len(same) > 1 and which(f) in same else ""),
+                    "line %d" % (f["lineNumber"] + 1) + (", column %d" % (f.get("columnNumber", 0) + 1) if len(columns[f["functionName"], which(f), f["lineNumber"]]) > 1 else ""))
     return out
 
 
@@ -171,16 +173,22 @@ def main():
     if not total:
         sys.exit("No samples: nobody saw the program working. That does not say why. Maybe it was waiting (disk, network, a lock), maybe it was over too soon, "
                  "maybe the recorder missed it. If it runs long and uses almost no processor time, it is waiting: then time those calls instead.")
-    own, incl = collections.Counter(), collections.Counter()
+    own, incl, whole = collections.Counter(), collections.Counter(), collections.defaultdict(set)
     for st, n in stacks.items():
         own[st[-1]] += n
         for f in set(st):
             incl[f] += n
+        if a.mode == "cpuprofile" and len(st) > 1 and st[-1].startswith("line "):
+            whole[st[-2]].add(st[-1])                       # Node says how long each line took itself, not what it called. So give the total of its function
+    if whole:
+        for st, n in stacks.items():
+            for line in {x for f in set(st) for x in whole.get(f, ())} - {st[-1]}:
+                incl[line] += n
     path = os.path.join(a.out, "flame-%s.html" % a.name)
     # Only the name of the script. What follows it on the command line can be a password, and -c is followed by whole programs.
     what = (os.path.basename(cmd[0]) if os.path.isfile(cmd[0]) else "a Python command") if cmd else ("program %s" % a.what if a.mode == "pid" else os.path.basename(str(a.what)))
     open(path, "w", encoding="utf-8").write(draw(stacks, "Where the time goes: " + what, note))
-    print("RANKED CHECKLIST: time spent IN each line (own), and in it plus everything it calls (total)")
+    print("RANKED CHECKLIST: time spent IN each line (own), and in %s plus everything it calls (total)" % ("the function around it" if whole else "it"))
     print("%7s %7s  %s" % ("own", "total", "where"))
     for f, n in own.most_common(15):
         print("%6.1f%% %6.1f%%  %s" % (100.0 * n / total, 100.0 * incl[f] / total, f[:150]))

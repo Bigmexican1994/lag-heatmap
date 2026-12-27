@@ -159,7 +159,6 @@ def _script_in(host, args, depth=0):
     while i < len(words):
         w, at = words[i]
         low, rest = w.lower(), args[words[i + 1][1]:] if i + 1 < len(words) else ""
-        only = words[i + 1][0] if i + 2 == len(words) else ""           # one quoted word: the command is inside it
         if host == "cmd":
             if low[:2] in ("/c", "/k"):
                 line = args[at + 2:].strip()
@@ -171,11 +170,11 @@ def _script_in(host, args, depth=0):
             if low in ("-file", "-f", "-fi", "-fil"):
                 return _named(words[i + 1][0]) if rest else ""
             if low == "-c" or "-command".startswith(low) and len(low) > 2:
-                return _command(only or rest, depth, host)
+                return _command(" ".join(w for w, _ in words[i + 1:]), depth, host)      # PowerShell puts its words together first, and then reads them
             if low.startswith("-e") and low not in VALUE[host]:         # -EncodedCommand
                 return ""
             if not low.startswith("-"):
-                return _command(args[at:], depth, host)
+                return _command(" ".join(w for w, _ in words[i:]), depth, host)
         elif host == "wscript":
             if not low.startswith("//"):
                 return _named(w)
@@ -194,7 +193,7 @@ def _script_in(host, args, depth=0):
 
 
 # steps that only get things ready. The script is the first thing that is run after them. Anything else ends the search
-READY = re.compile(r"(cd|chdir|pushd|set|setlocal|export|chcp|sl|set-location|push-location|set-executionpolicy|@?echo\s+off)(?![\w-])|\$[\w:]+\s*=|\[console\]", re.I)
+READY = re.compile(r"(cd|chdir|pushd|set|setlocal|export|chcp|sl|set-location|push-location|set-executionpolicy|@?echo\s+off)(?![\w-])[^(`]*$|\$[\w:]+\s*=\s*(\"[^\"$(`]*\"|'[^']*'|[\w.]+|\$(true|false|null))$|\[console\]::\w+\s*=", re.I)
 ESCAPE = {"cmd": "^", "powershell": "`", "bash": "\\"}
 
 
@@ -220,7 +219,7 @@ def _command(text, depth, shell):
         pieces[-1][0] += ch
     for piece, called in pieces:                                        # called: PowerShell's & "one path", never a whole command
         words = _words(piece, True)
-        while words and (words[0][0].lower() in ("", "@", "@call", "call", ".", "{", "(", "try", "exec", "source", "start", "env", "nohup") or re.fullmatch(r"\w+=\S*", words[0][0])
+        while words and (words[0][0].lower() in ("", "@", "@call", "call", ".", "{", "(", "try", "exec", "source", "start", "env", "nohup") or re.fullmatch(r"\w+=[^\s$`(]*", words[0][0])
                          or words[0][0].lower() in START or words[0][0].lower() in START_VALUE):
             first = words.pop(0)[0].lower()
             called = called or first == "."
@@ -228,11 +227,8 @@ def _command(text, depth, shell):
                 words.pop(0)
         if not words:
             continue
-        if " " in words[0][0] and shell == "powershell" and not called and not os.path.isfile(words[0][0]):      # a whole command inside quotes. For cmd and bash it is one path
-            found = _command(words[0][0], depth + 1, shell)
-            if found:
-                return found
-            continue
+        if shell == "powershell" and not called and piece[words[0][1]] in "\"'":                   # a text in quotes is only printed, unless & or . stands before it
+            break
         found = _named(words[0][0])
         host = re.split(r"[\\/]", words[0][0].lower())[-1]
         host = host[:-4] if host.endswith(".exe") else host
@@ -336,7 +332,7 @@ def watch(seconds, every, look):
             d = v[2] - (base[2] if base else 0.0)
             if d > 0:
                 spread(rows[lab], d, last if base else min(max(last, k[1] / 1e7 - EPOCH - t0), now - t0), now - t0, every, cols)
-                by_pid[(lab, k[0])] += d
+                by_pid[(lab, k)] += d                       # k is the id and the moment of birth: Windows hands old ids to new programs
             io[lab] += max(0, v[4] - (base[4] if base else 0))
         prev, last = cur, now - t0
         if now - t0 >= seconds:
@@ -346,7 +342,7 @@ def watch(seconds, every, look):
     for k, v in prev.items():
         mem[label[k]] += v[3]
     top = {}
-    for (lab, pid), c in by_pid.items():
+    for (lab, (pid, _born)), c in by_pid.items():
         if c / dur > top.get(lab, (0, 0))[1]:
             top[lab] = (pid, c / dur)
     return {"seconds": dur, "looks": n, "cols": cols, "cores": {k: sum(r.values()) / dur for k, r in rows.items()},

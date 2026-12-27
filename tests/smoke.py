@@ -117,6 +117,14 @@ with tempfile.TemporaryDirectory() as T:
         code, out = run("flame.py", "cpuprofile", p("s.cpuprofile"), "--out", T, "--name", "s")
         check("flame: does not add up " + what, re.search(r"where\n +40\.0% +40\.0% +slow", out) is not None and want in out, out)
 
+    # What a line took itself, and what its whole function took. And two scripts that a program made up under one name.
+    call = lambda i, n, u, s, kids, line: {"id": i, "callFrame": {"functionName": n, "url": u, "scriptId": s, "lineNumber": 0, "columnNumber": 0}, "children": kids, "positionTicks": [{"line": line, "ticks": 1}]}
+    json.dump({"nodes": [dict(fn(1, "(root)", [2])), call(2, "outer", "file:///a/o.js", "1", [3, 4, 5], 7), call(3, "run", "index.js", "2", [], 1), call(4, "run", "index.js", "3", [], 1), call(5, "slow", "file:///a/s.js", "4", [], 3)],
+               "samples": [2, 3, 4, 5], "timeDeltas": [10, 25, 25, 40]}, open(p("t.cpuprofile"), "w"))
+    code, out = run("flame.py", "cpuprofile", p("t.cpuprofile"), "--out", T, "--name", "u")
+    check("flame: the total of a line is that of its whole function", re.search(r"10\.0% +100\.0% +line 7 of outer", out) is not None and "the function around it" in out, out)
+    check("flame: two scripts made up under one name are not added up", re.search(r"where\n +40\.0% +40\.0% +line 3 of slow", out) is not None and "#2" in out, out)
+
     fn2 = {"id": 2, "callFrame": {"functionName": "slow", "url": "file:///a.js", "lineNumber": 9}}
     json.dump({"nodes": [dict(fn(1, "(root)", [2])), fn2], "samples": [2, 2], "timeDeltas": [5, 5]}, open(p("z.cpuprofile"), "w"))
     code, out = run("flame.py", "cpuprofile", p("z.cpuprofile"), "--out", T, "--name", "z")
@@ -215,7 +223,7 @@ with tempfile.TemporaryDirectory() as T:
                   ("cmd.exe", r"cmd /s /c python C:\jobs\sum.py C:\private\SECRET1.py", r"jobs\sum.py"), ("cmd.exe", r"cmd /c cd C:\a && call C:\jobs\b.cmd", r"jobs\b.cmd"),
                   ("powershell.exe", r"powershell -NoProfile -Command Send-Mail C:\private\SECRET1.ps1", "powershell"),
                   ("powershell.exe", "powershell -c \"& 'C:\\my jobs\\t.ps1' SECRET1\"", r"my jobs\t.ps1"), ("powershell.exe", r"powershell -NoProfile -ExecutionPolicy Bypass -File C:\jobs\t.ps1 SECRET1.ps1", r"jobs\t.ps1"),
-                  ("bash.exe", "bash -lc 'cat /home/me/SECRET1.sh'", "bash"), ("powershell.exe", "powershell -noexit -command 'try { . \"C:\\ed\\hook.ps1\" SECRET1 } catch {}'", r"ed\hook.ps1"), ("python.exe", r"python -u -W ignore C:\jobs\t.py C:\private\SECRET1.py", r"jobs\t.py"),
+                  ("bash.exe", "bash -lc 'cat /home/me/SECRET1.sh'", "bash"), ("powershell.exe", r'powershell -noexit -command "try { . \"C:\ed\hook.ps1\" SECRET1 } catch {}"', r"ed\hook.ps1"), ("python.exe", r"python -u -W ignore C:\jobs\t.py C:\private\SECRET1.py", r"jobs\t.py"),
                   ("python.exe", r"python C:\jobs\noending C:\private\SECRET1.py", "python"), ("wscript.exe", r'wscript //B "C:\jobs\quiet.vbs" SECRET1', r"jobs\quiet.vbs")]
         got = [heatmap.label_of(n, c) for n, c, _ in lines]
         check("labels name the script and nothing else", got == [w for _, _, w in lines], str(got))
@@ -235,6 +243,8 @@ with tempfile.TemporaryDirectory() as T:
                   ("cmd.exe", r'cmd /c start "SECRET1.js" C:\a\jobs\x.cmd', r"jobs\x.cmd"), ("cmd.exe", 'cmd /c "%s"' % there, r"my jobs\night run.cmd"), ("cmd.exe", 'cmd /c ""%s" SECRET1"' % there, r"my jobs\night run.cmd"),
                   ("cmd.exe", "cmd /d /c echo apples ^& SECRET1.js", "cmd"), ("powershell.exe", 'powershell -c "Write-Host a `; SECRET1.ps1"', "powershell"), ("bash.exe", r"bash -c 'echo a \; SECRET1.sh'", "bash"),
                   ("powershell.exe", 'powershell -c "Get-Date # today; SECRET1.ps1"', "powershell"), ("cmd.exe", "cmd /c rem today & SECRET1.js", "cmd"), ("powershell.exe", r"powershell -c $x = 1; Set-Location C:\x; .\jobs\z.ps1", r"jobs\z.ps1"),
+                  ("powershell.exe", "powershell -c \"'SECRET1.ps1'\"", "powershell"), ("powershell.exe", r"powershell -c $x = .\a\first.ps1; .\SECRET1.ps1", "powershell"), ("bash.exe", "bash -c 'x=$(./a/first.sh) ; ./SECRET1.sh'", "bash"),
+                  ("powershell.exe", r"powershell -c $ErrorActionPreference = 'Stop'; & 'C:\my jobs\z.ps1'", r"my jobs\z.ps1"),
                   ("cmd.exe", "cmd /c python -m unittest SECRET1", "python -m unittest"), ("powershell.exe", "powershell -c \"'SECRET1 notes.ps1'\"", "powershell")]
         got = [heatmap.label_of(n, c) for n, c, _ in shells]
         check("heatmap: every shell is read by its own rules", got == [w for _, _, w in shells], str(got))
@@ -247,7 +257,7 @@ with tempfile.TemporaryDirectory() as T:
         like = ['curl --data "--SECRET1"', "curl --data '--SECRET1'", "curl --data --SECRET1", "curl -sd --SECRET1", 'git commit -m "-SECRET1"', 'x "--SECRET1"', "x -- --SECRET1", "python t.py -u --SECRET1"]
         said = [starts.shown(c, False) for c in like]
         check("starts: a value that looks like an option is not shown", "SECRET1" not in "".join(said) and said[0].startswith("--data"), str(said))
-        said = " ".join(starts.shown(c, False) for c in ('curl "--data" --secret1', "curl '--data' --secret1", "tool --odd --data --secret1", "tool -q --data --secret1"))
+        said = " ".join(starts.shown(c, False) for c in ('curl "--data" --secret1', "curl '--data' --secret1", "tool --odd --data --secret1", "tool -q --data --secret1", 'python "t.py" -u --secret1', "python 't.py' -u --secret1"))
         check("starts: what follows a quoted or an unknown option is never shown", "secret1" not in said, said)
         said = [starts.shown(c, False) for c in ("git --no-pager log --oneline --stat", "node --max-old-space-size=4096 --inspect app.js", "powershell -NoProfile -ExecutionPolicy Bypass -File x.ps1")]
         check("starts: real options still show", [x.split("  (")[0] for x in said] == ["--no-pager --oneline --stat", "--max-old-space-size --inspect", "-NoProfile -ExecutionPolicy -File"], str(said))
