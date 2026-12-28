@@ -41,7 +41,7 @@ ntdll.NtQueryInformationProcess.argtypes = [ctypes.c_void_p, ctypes.c_ulong, cty
 HOSTS = {"powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "cmd.exe", "python.exe", "pythonw.exe", "node.exe",
          "bash.exe", "sh.exe", "git.exe", "schtasks.exe", "tasklist.exe", "nvidia-smi.exe", "conhost.exe", "curl.exe", "wmic.exe"}
 SCRIPT_HOSTS = {"powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "cmd.exe", "python.exe", "pythonw.exe", "node.exe", "bash.exe", "sh.exe"}
-PYTHONS = {"python3.exe", "py.exe", "pyw.exe"} | {"python%s3.%d.exe" % (w, n) for w in ("", "w") for n in range(6, 30)}      # the one from the Microsoft Store has its number in its name. py picks a Python and starts it
+PYTHONS = {"python.exe", "pythonw.exe", "python3.exe", "py.exe", "pyw.exe"} | {"python%s3.%d.exe" % (w, n) for w in ("", "w") for n in range(6, 30)}      # the one from the Microsoft Store has its number in its name. py picks a Python and starts it
 HOSTS |= PYTHONS
 SCRIPT_HOSTS |= PYTHONS
 EXT = r"\.(?:ps1|vbs|pyw?|m?js|cjs|bat|cmd|sh)"
@@ -148,6 +148,7 @@ def _is_file(path):
 
 
 PATHS = collections.defaultdict(set)            # folder\file -> every full path that it was short for
+RELATIVE = collections.Counter()               # the same short name may mean different files in different working folders
 
 
 def _named(w):
@@ -159,6 +160,8 @@ def _named(w):
     label = (folder + "\\" if folder and not folder.endswith(":") else "") + os.path.basename(p)
     if re.match(r"[A-Za-z]:\\|\\\\", p):
         PATHS[label].add(os.path.normpath(p).lower())
+    else:
+        RELATIVE[label] += 1
     return label
 
 
@@ -213,10 +216,9 @@ def _script_in(host, args, depth=0, single=False):
         elif host == "wscript":
             if not low.startswith("//"):
                 return _named(w)
-        elif host == "python" and re.fullmatch(r"-m[\w.]+", w):         # -mpip is -m pip
-            return "python -m " + w[2:]
-        elif host == "python" and w == "-m":
-            return "python -m " + words[i + 1][0] if rest and re.fullmatch(r"[\w.]+", words[i + 1][0]) else ""
+        elif host == "python" and re.fullmatch(r"-[bBdEiIOPqsSuvx]*m[\w.]*", w):
+            module = w.split("m", 1)[1] or (words[i + 1][0] if rest else "")
+            return "python -m " + module if re.fullmatch(r"[\w.]+", module) else ""
         elif host == "python" and w.startswith("-c") or host == "node" and re.match(r"-[ep]|--(eval|print|run)(=|$)", w):
             return ""                                                   # code typed on the command line has no name
         elif host == "bash" and re.fullmatch(r"-[a-z]*c[a-z]*", w):
@@ -341,7 +343,14 @@ def spread(row, work, a, b, every, cols):
         row[c] += work * max(0.0, end - max(a, c * every)) / (b - a)
 
 
-def passed_on(boss, kid, name):
+def which_python(name, path):
+    """(does it run without a window, "12" for Python 3.12 or "" when nothing says so). name: what Windows calls the program. path: how it was started."""
+    names, folder = (bare(name), bare(os.path.basename(path))), os.path.basename(os.path.dirname(path))
+    found = [re.search(r"3\.(\d+)$", n) for n in names] + [re.fullmatch(r"(?:py(?:thon)?3\.?|3\.)(\d+)", folder, re.I)]
+    return any(n.startswith("pythonw") for n in names), next((m[1] for m in found if m), "")
+
+
+def passed_on(boss, kid, name, child=""):
     """Is this only the same start once more? `cmd /c python x.py` is two programs, and one start of x.py. And the python
     of a virtual environment is a small program that starts the real one, with the same words. boss, kid: the two command lines. name: the one that started it."""
     cut = [_words(x) for x in (boss, kid)]
@@ -349,8 +358,15 @@ def passed_on(boss, kid, name):
         return False
     flat = lambda s: re.sub(r"[\s\"'()]+", " ", s).strip()
     own, told = (flat(x[w[1][1]:]) for x, w in zip((boss, kid), cut))
+    name = name.lower()
     if name in ("py.exe", "pyw.exe"):
         own = re.sub("^(?:%s) " % WHICH, "", own)       # that was meant for py. The Python that it starts does not get it
+    elif name in PYTHONS:
+        # A virtual environment changes the path, and with the Python of the Microsoft Store the name, too (python.exe starts
+        # python3.12.exe). So it is a second start only when both say which Python they are, and those are two different ones.
+        one, two = which_python(name, cut[0][0][0]), which_python(child, cut[1][0][0])
+        if one[0] != two[0] or one[1] and two[1] and one[1] != two[1]:
+            return False
     if name not in ("cmd.exe", "powershell.exe", "pwsh.exe", "bash.exe", "sh.exe"):
         return told == own and flat(cut[0][0][0]).lower() != flat(cut[1][0][0]).lower()
     host, i = "cmd" if name == "cmd.exe" else "bash" if name in ("bash.exe", "sh.exe") else "powershell", 1
@@ -368,6 +384,8 @@ def passed_on(boss, kid, name):
 
 def watch(seconds, every, look):
     """Looks every `look` seconds (most helper programs live under one second) and adds up per `every`."""
+    PATHS.clear()
+    RELATIVE.clear()
     label, line, called, rows, starts = {}, {}, {}, collections.defaultdict(collections.Counter), collections.Counter()
     fresh = set()                                   # programs that were counted and have not handed their start on yet
     io, by_pid, look_cost = collections.Counter(), collections.Counter(), []
@@ -408,7 +426,7 @@ def watch(seconds, every, look):
             lab = tag(k, v, cur, ids)
             boss = ids.get(v[1])
             if base is None and k[1] / 1e7 - EPOCH > t0 - 1 and v[0].lower() != "conhost.exe":      # the console helper only tags along
-                if boss in fresh and boss[1] <= k[1] and label[boss] == lab and passed_on(line[boss], line[k], called[boss]):
+                if boss in fresh and boss[1] <= k[1] and label[boss] == lab and passed_on(line[boss], line[k], called[boss], called[k]):
                     fresh.discard(boss)                     # counted already. The next one that it starts is a new start
                 else:
                     starts[lab] += 1
@@ -433,7 +451,7 @@ def watch(seconds, every, look):
             top[lab] = (pid, c / dur)
     return {"seconds": dur, "every": every, "looks": n, "cols": cols, "cores": {k: sum(r.values()) / dur for k, r in rows.items()},
             "rows": {k: [round(r.get(i, 0) / (every if i < cols - 1 else max(dur - (cols - 1) * every, 0.01)), 4) for i in range(cols)] for k, r in rows.items()}, "top_pid": top,
-            "same_name": {k: len(PATHS[k]) for k in set(rows) | set(mem) if len(PATHS.get(k, ())) > 1}, "mem": dict(mem), "io": dict(io), "starts": dict(starts), "procs": len(prev), "look_ms": 1000 * sum(look_cost) / len(look_cost),
+            **name_info(rows.keys() | mem.keys() | starts.keys()), "mem": dict(mem), "io": dict(io), "starts": dict(starts), "procs": len(prev), "look_ms": 1000 * sum(look_cost) / len(look_cost),
             "game": game_running({v[0] for v in prev.values()}), "full_screen": full_screen()}
 
 
@@ -457,10 +475,18 @@ EDGES = [0.02, 0.05, 0.10, 0.25, 0.50, 1.0, 2.0]              # cores; a cell un
 LIGHT = ["#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"]
 
 
+def name_info(labels):
+    return {"same_name": {k: len(PATHS[k]) for k in labels if len(PATHS.get(k, ())) > 1},
+            "relative": sorted(k for k in labels if RELATIVE[k] and (RELATIVE[k] > 1 or k in PATHS))}
+
+
 def same_name(d):
     """Scripts are shown by folder and file name. Two different ones can share that, and then they share a row. Only full paths can tell."""
     twins = sorted((d.get("same_name") or {}).items())
-    return "SAME NAME, DIFFERENT FILES, so their numbers are added up: " + " | ".join("%s (%d files)" % x for x in twins) if twins else ""
+    note = "SAME NAME, DIFFERENT FILES, so their numbers are added up: " + " | ".join("%s (%d files)" % x for x in twins) if twins else ""
+    if d.get("relative"):
+        note += (" " if note else "") + "RELATIVE PATHS can put different files in one row: " + " | ".join(d["relative"])
+    return note
 
 
 def page(d, m, top, title):
@@ -510,9 +536,18 @@ table{border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
 
 
 def compare(d, old):
+    def combined(values):
+        out = collections.Counter()
+        for label, value in values.items():
+            host, flag, module = label.partition(" -m ")
+            if flag and bare(host) + ".exe" in PYTHONS and re.fullmatch(r"[\w.]+(?: > .+)?", module):
+                label = "python -m " + module
+            out[label] += value
+        return out
     print("\nSINCE %s (up %.1f h then)" % (old["when"], old["machine"]["uptime_h"]))
     for what, key, div, small in (("chip, cores", "cores", 1.0, 0.05), ("memory, GB", "mem", 2**30, 0.15)):
-        diff = {k: (d[key].get(k, 0) - old[key].get(k, 0)) / div for k in set(d[key]) | set(old[key])}
+        now, then = combined(d[key]), combined(old[key])
+        diff = {k: (now[k] - then[k]) / div for k in now.keys() | then.keys()}
         big = sorted((k for k in diff if abs(diff[k]) >= small), key=lambda k: -abs(diff[k]))[:10]
         print("  %-12s %+.2f in all | %s" % (what, sum(diff.values()), " | ".join("%s %+.2f" % (k, diff[k]) for k in big) or "no single program moved by %.2f or more" % small))
     print("  One look each way is a hint, not proof: what was open differs. Prove a fix with bench.py --numbers.")
@@ -578,8 +613,9 @@ def main():
                                                                  d["io"].get(k, 0) / 2**20 / d["seconds"]) + (d["top_pid"].get(k, (0, 0))[0] or "ended", d["top_pid"].get(k, (0, 0))[1])))
     print("\nRANKED BY MEMORY PROMISED: " + " | ".join("%s %.2f" % (k, v / 2**30) for k, v in sorted(d["mem"].items(), key=lambda x: -x[1])[:12]))
     print("STARTED MOST, a minute, at least (%.0f in all): " % (60 * sum(d["starts"].values()) / d["seconds"]) + (" | ".join("%s %.0f" % (k, 60 * v / d["seconds"]) for k, v in sorted(d["starts"].items(), key=lambda x: -x[1])[:10]) or "nothing"))
-    if d["same_name"]:
-        print(same_name(d))
+    note = same_name(d)
+    if note:
+        print(note)
     if before:
         compare(d, old)
         if newer:

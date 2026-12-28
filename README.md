@@ -125,6 +125,8 @@ Everything. The scripts send nothing anywhere. Pictures and data go in `runs/`, 
 - Graphics card numbers are read from NVIDIA cards only.
 - It knows many games by name, not all of them. Add yours, one per line, in `games.txt`.
 - A program that lives less than a tenth of a second can slip past the heat map.
+- Scripts with the same last folder and file name share a row. A relative path leaves out the working folder, so the tools warn when that row might cover several files. Full paths let them confirm different files.
+- The tools use Python names and version folders such as `Python312` to tell interpreters apart. If only the path changes and no version difference is visible, they count one start, as with a virtual environment.
 - `cmd /c "jobs\Night Shift.cmd"` shows up as `cmd`. With a space in it, only a full path on a disk of this PC tells a script's name from a script and its words, so without one no name is shown.
 
 ## Standing on

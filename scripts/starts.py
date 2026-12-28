@@ -23,13 +23,18 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import heatmap as H
 
+# A value can contain spaces. An opening quote without a closing one hides the rest of the line.
+ARG = r"""(?:"(?:[^"\\]|\\.)*(?:"|\\?$)|'(?:[^'\\]|\\.)*(?:'|\\?$)|[^\s"'])+"""
+PRIVATE = r"[\w-]*(?:key|token|secret|passw\w*|pwd|bearer|cookie|credential\w*|auth|session[\w-]*|signature)"
 HIDE = [(re.compile(p, re.I), r) for p, r in (
     (r"(://)[^/\s@\"']+@", r"\1[hidden]@"),                                             # https://name:password@host
     (r"((?:proxy-)?authorization[\"'\s:=]+)[^\"'\r\n]+", r"\1[hidden]"),                 # the whole header, scheme and token
-    (r"([\w-]*(?:key|token|secret|passw\w*|pwd|bearer|cookie|credential\w*|auth|session\w*|signature)[\"'\s:=]+)[^\s\"']+", r"\1[hidden]"),
-    (r"(\bmysql\w*(?:\.exe)?\"?\s(?:.*?\s)?-p)[^\s\"']+", r"\1[hidden]"),                      # mysql -ppassword
-    (r"(\s(?:-d|-F|--data(?:-\w+)*|--form(?:-string)?)[\s=]*)(?:\"(?:\\\\\"|[^\"])*\"|'[^']*'|[^\s\"']+)", r"\1[hidden]"),     # curl -d what=ever
-    (r"(\s-u[\s\"'=]*)[^\s\"']+", r"\1[hidden]"),                                         # curl -u name:password
+    (r"(\"" + PRIVATE + r"\s*[:=])[^\"]+", r"\1[hidden]"),                                    # "--api-key=two words", "Cookie: a=b; c=d"
+    (r"('" + PRIVATE + r"\s*[:=])[^']+", r"\1[hidden]"),
+    (r"(" + PRIVATE + r"(?:[\"']?[\s:=]+|(?=[\"'])))(?!\[hidden\])" + ARG, r"\1[hidden]"),
+    (r"(\bmysql\w*(?:\.exe)?\"?\s(?:.*?\s)?-p)" + ARG, r"\1[hidden]"),
+    (r"(\s(?:-d|-F|--data(?:-\w+)*|--form(?:-string)?)[\s=]*)" + ARG, r"\1[hidden]"),
+    (r"(\s(?:-u[\s=]*|--(?:proxy-)?user[\s=]+))" + ARG, r"\1[hidden]"),
     (r"\b(?:sk|pk|rk|ghp|gho|ghs|github_pat|glpat|xox[abeprs]|AKIA|ASIA|AIza|eyJ|hf|npm)[-_A-Za-z0-9.]{8,}", "[hidden]"),
     (r"(?<![\w\\/.-])[A-Za-z0-9_+=-]{32,}(?![\w\\/.-])", "[hidden]"))]                    # any long random looking word
 
@@ -100,6 +105,8 @@ def main():
     a = ap.parse_args()
     if not 0 < a.seconds < 1e6:
         ap.error("--seconds has to be more than zero")
+    H.PATHS.clear()
+    H.RELATIVE.clear()
     snap = H.snapshot()
     known, kids = {}, {}                    # key -> (name, label, parent key, what is safe to show, the whole line)
 
@@ -130,7 +137,8 @@ def main():
     family, fresh = {}, {}                              # cmd /c python x.py is two programs and one start of x.py, just as in the heat map
     for k in sorted(kids, key=lambda k: k[1]):          # the oldest first, so whoever started one comes before it
         boss = known[k][2]
-        first = fresh.pop(boss) if boss in fresh and known[boss][1] == known[k][1] and H.passed_on(known[boss][4], known[k][4], known[boss][0].lower()) else k
+        same = boss in fresh and known[boss][1] == known[k][1]
+        first = fresh.pop(boss) if same and H.passed_on(known[boss][4], known[k][4], known[boss][0], known[k][0]) else k
         family.setdefault(first, []).append(k)
         fresh[k] = first
     for k, all_ in family.items():
@@ -150,6 +158,9 @@ def main():
         print("%d of them have \"%s\" in their name, their script or in who started them%s" % (fits, a.who, "" if times else ". Nothing to show"))
         if not times:
             return
+    note = H.same_name(H.name_info(times))
+    if note:
+        print(note)
     print("\n%9s %7s %8s  %s" % ("a minute", "cores", "life ms", "what  <  who started it  <  who started that"))
     for (lab, chain), rs in sorted(groups.items(), key=lambda kv: -len(kv[1])):
         if not want and (times[lab] < 2 or lab == "conhost"):   # conhost only ever tags along

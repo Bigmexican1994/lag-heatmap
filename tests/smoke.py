@@ -300,6 +300,11 @@ with tempfile.TemporaryDirectory() as T:
     json.dump({k: v for k, v in good.items() if k != "timeDeltas"}, open(p("hurt.cpuprofile"), "w"))
     code, out = run("flame.py", "cpuprofile", p("hurt.cpuprofile"), "--out", T, "--name", "hurt")
     check("flame: a profile without any times says so", code == 0 and "has no times in it" in out and re.search(r"75\.0% +75\.0% +cold", out) is not None, out)
+    check("flame: the picture also says when looks count equally", "has no times in it" in open(p("flame-hurt.html"), encoding="utf-8").read())
+    for why, change in (("a duplicate id", {"nodes": good["nodes"] + [fn(2, "other", [])]}), ("an invalid time", {"timeDeltas": [100, float("nan"), 100, 100]})):
+        json.dump(dict(good, **change), open(p("hurt.cpuprofile"), "w"))
+        code, out = run("flame.py", "cpuprofile", p("hurt.cpuprofile"), "--out", T, "--name", "hurt")
+        check("flame: rejects a profile with " + why, code != 0 and "I cannot read" in out and "Traceback" not in out, out)
     out = flame.read_cpuprofile(p("engine.cpuprofile"))
     check("flame: the engine's own work counts, waiting does not", sum(out.values()) == 10000 and len(out) == 2, str(out))
     json.dump({"nodes": nodes, "samples": [3] * 9 + [2] * 3}, open(p("no_times.cpuprofile"), "w"))
@@ -409,6 +414,16 @@ with tempfile.TemporaryDirectory() as T:
                                                 (r"py jobs\a.py x", r"C:\P\python.exe jobs\a.py y", "py.exe"))]
         check("heatmap: a script behind the py launcher shows, and is one start", launch == [r"jobs\a.py"] * 3 + ["py"] and once == [True, True, False], str((launch, once)))
         check("heatmap: the same job has the same name, whichever Python runs it", pair == ["python -m pip"] * 4, str(pair))
+        grouped = [heatmap.label_of("python.exe", c) for c in ("python -Im pip list", "python -uBmpip list", "python -cmore data.py")]
+        check("heatmap: -m can follow other flags in one word", grouped == ["python -m pip", "python -m pip", "python"], str(grouped))
+        handed = [heatmap.passed_on(*pair) for pair in (
+            ("python3.11 -m pip", "python3.12 -m pip", "python3.11.exe"),
+            (r"C:\Python310\python.exe -m pip", r"C:\Python312\python.exe -m pip", "python.exe"),
+            (r"C:\env\Scripts\python.exe -m pip", r"C:\base\python.exe -m pip", "python.exe"),
+            ("py -3.12 -m pip", "python3.12 -m pip", "py.exe"),
+            (r"C:\env\Scripts\python.exe -m pip", r"C:\Store\python.exe -m pip", "python.exe", "python3.12.exe"),
+            (r"C:\Python310\python.exe -m pip", r"C:\Store\python.exe -m pip", "python.exe", "python3.12.exe"))]
+        check("heatmap: only launchers hand the same module start on, the one for the Store's Python too", handed == [False, False, True, True, True, False], str(handed))
         for x in (r"C:\one\src\main.py", r"C:\two\src\main.py", "C:/two/src/MAIN.py", r"src\main.py", r"C:\one\src\only.py"):
             heatmap.label_of("python.exe", 'python "%s" SECRET1' % x)
         many = {k: len(v) for k, v in heatmap.PATHS.items() if k in (r"src\main.py", r"src\only.py")}
@@ -445,6 +460,10 @@ with tempfile.TemporaryDirectory() as T:
         check("heatmap: only asks script hosts what they run", not [names[i] for i in asked if i in names and names[i] not in heatmap.SCRIPT_HOSTS], str({names.get(i) for i in asked}))
         check("starts: secrets are hidden in --full", not any("SECRET1" in starts.clean(c) for c in cmds), str([starts.clean(c) for c in cmds]))
         check("starts: by default only option names are shown", not any("SECRET1" in starts.shown(c, False) for c in cmds + [c for _, c, _ in lines]), "")
+        quoted = [starts.shown(c, True) for c in ('tool --token="first second" --next', "tool --password 'first second' --next", 'curl -u "first second" --next',
+                  'tool --session-id "first ""second"" third" --next', 'mysql -p"first second" --next',
+                  'tool "--api-key=first second" --next', "curl -H 'Cookie: a=first; b=second' --next")]
+        check("starts: the whole quoted value stays hidden in --full", all("[hidden]" in x and "first" not in x and "second" not in x and "--next" in x for x in quoted))
         row = __import__("collections").Counter()
         for i in range(10):
             heatmap.spread(row, 1.03, i * 1.03, (i + 1) * 1.03, 1.0, 10)      # one core, steady, looks that drift
@@ -472,6 +491,18 @@ with tempfile.TemporaryDirectory() as T:
         check("heatmap: --compare last shows what shrank", "SINCE " in out and re.search(r"planted_busy\.py -", out) is not None, out)
         # Windows hands old ids to new programs: whoever ended may not send you to the program that has its id now.
         real, looks, born = (heatmap.snapshot, heatmap.command_line), [0], int((time.time() + heatmap.EPOCH) * 1e7)
+        def quiet(*paths):
+            snap = {(i, 1): ("python.exe", 0, 0.0, 4096, 0) for i in range(1, len(paths) + 1)}
+            heatmap.snapshot, heatmap.command_line = lambda: snap, lambda i: 'python "%s"' % paths[i - 1]
+            try:
+                return heatmap.watch(0.01, 1, 0.01)
+            finally:
+                heatmap.snapshot, heatmap.command_line = real
+        quiet_map = quiet("C:/one/src/run.py", "D:/two/src/run.py", "left/src/job.py", "right/src/job.py", "task.py", "task.py")
+        note = heatmap.same_name(quiet_map)
+        check("heatmap: memory alone can show both kinds of shared names", quiet_map["same_name"] == {r"src\run.py": 2} and
+              quiet_map["relative"] == [r"src\job.py", "task.py"] and "RELATIVE" in note and "left" not in note and note in heatmap.page(quiet_map, heatmap.machine(), 5, "t"), note)
+        check("heatmap: a fresh recording forgets the earlier paths", not heatmap.same_name(quiet("C:/one/src/run.py", "left/src/job.py")))
         def pretend():
             looks[0] += 1
             first = looks[0] <= 6
@@ -590,6 +621,13 @@ with tempfile.TemporaryDirectory() as T:
             return said.getvalue()
         got = ask_starts([(50, 0, "cmd.exe", 1), (51, 5, "python.exe", 50)], {50: r"cmd /c python C:\a\old.py", 51: r"python C:\a\old.py"})
         check("starts: a script behind cmd /c is one start, as in the heat map", r"started once: a\old.py" in got and "2 programs started" in got, got)
+        versions = [(51, 5, "python3.12.exe", 50), (50, 0, "python3.10.exe", 1)]
+        commands = {50: "python3.10 -m http.server 8000", 51: "python3.12 -m http.server 8000"}
+        seen, got = world(versions, commands), ask_starts(versions, commands)
+        check("two Python versions running the same module are two starts in both reports",
+              seen == {"python -m http.server": 2} and got.count("  python -m http.server  <  ") == 2, str(seen) + got)
+        got = ask_starts(versions, {50: "python3.10 one/src/run.py", 51: "python3.12 two/src/run.py"})
+        check("starts: warns about relative names", "RELATIVE" in got and r"src\run.py" in got and "one/" not in got, got)
         got = ask_starts([(50, 0, "cmd.exe", 1), (51, 5, "python.exe", 50), (52, 9, "python.exe", 50)], {50: r"cmd /c python C:\a\old.py & python C:\a\old.py", 51: r"python C:\a\old.py", 52: r"python C:\a\old.py"})
         check("starts: twice through one command window is two starts", r"started once" not in got and len(re.findall(r"  a\\old.py  <  ", got)) == 2, got)
         git = [(50, 0, "python.exe", 1), (51, 5, "git.exe", 50), (52, 7, "git.exe", 50), (53, 8, "git.exe", 1)]
@@ -635,6 +673,12 @@ with tempfile.TemporaryDirectory() as T:
         with contextlib.redirect_stdout(said):
             heatmap.compare({"cores": {}, "mem": {"p%d" % i: 0.14 * 2**30 for i in range(10)}}, then)
         check("heatmap: ten small changes add up, and that is not called nothing", "+1.40 in all" in said.getvalue() and "nothing moved" not in said.getvalue() and "no single program moved by 0.15" in said.getvalue(), said.getvalue())
+        said = io.StringIO()
+        earlier = dict(then, cores={"python3.12 -m pip": 0.75, "python -m pip": 0.25}, mem={"pythonw3.11 -m pip": 2**30})
+        with contextlib.redirect_stdout(said):
+            heatmap.compare({"cores": {"python -m pip": 1}, "mem": {"python -m pip": 2**29}}, earlier)
+        check("heatmap: a renamed module keeps its cores and shows only the real memory change",
+              "+0.00 in all" in said.getvalue() and said.getvalue().count(" -m ") == 1 and "python -m pip -0.50" in said.getvalue(), said.getvalue())
         old = json.load(open(p("heatmap-h1.json"), encoding="utf-8"))
         json.dump(old, open(p("heatmap-h3.json"), "w", encoding="utf-8"))
         os.makedirs(p("runs"))

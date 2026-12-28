@@ -13,6 +13,7 @@ import argparse
 import collections
 import html
 import json
+import math
 import os
 import re
 import shutil
@@ -77,7 +78,7 @@ def tell_apart(frames):
     return out
 
 
-def read_cpuprofile(path):
+def read_cpuprofile(path, notes=None):
     try:
         p = json.load(open(path, encoding="utf-8"))
         nodes = {n["id"]: n for n in p["nodes"]}
@@ -93,12 +94,17 @@ def read_cpuprofile(path):
             todo += nodes[nid].get("children", [])
         times = p.get("timeDeltas") or []
         numbers = times + [t[k] for n in p["nodes"] for t in n.get("positionTicks", []) for k in ("ticks", "line")]
-        if None in nodes or reach != set(nodes) or times and len(times) != len(p.get("samples", [])) or not all(isinstance(x, (int, float)) for x in numbers):
+        if None in nodes or len(nodes) != len(p["nodes"]) or reach != set(nodes) or times and len(times) != len(p.get("samples", [])):
             raise ValueError("damaged")
-    except (OSError, ValueError, TypeError, KeyError):
+        if not all(type(x) in (int, float) and math.isfinite(x) for x in numbers):
+            raise ValueError("damaged")
+    except (OSError, ValueError, TypeError, KeyError, OverflowError):
         sys.exit("I cannot read %s as a profile. It has to be a .cpuprofile file from Node or Chrome." % os.path.basename(path or "nothing"))
     if p.get("samples") and not times:
-        print("NOTE: this profile has no times in it, so every look counts the same. The shares are rougher than usual.\n")
+        msg = "NOTE: this profile has no times in it, so every look counts the same. The shares are rougher than usual."
+        print(msg + "\n")
+        if notes is not None:
+            notes.append(msg)
     parent = {c: n["id"] for n in p["nodes"] for c in n.get("children", [])}
     spent, seen = collections.Counter(), collections.Counter(p.get("samples", []))
     for sid, dt in zip(p.get("samples", []), p.get("timeDeltas") or [1] * len(seen and p["samples"])):        # no times in it? Then every look counts the same
@@ -200,7 +206,9 @@ def main():
             note += " The program CRASHED while it was being watched, so this is only the part before the crash."
             print("CAREFUL: the program crashed while it was being watched. This is only the part before the crash.\n")
     elif a.mode == "cpuprofile":
-        stacks, note = read_cpuprofile(a.what), "Node or Chrome CPU profile, idle time left out. (program) is the engine at work, outside of the scripts."
+        notes = ["Node or Chrome CPU profile, idle time left out. (program) is the engine at work, outside of the scripts."]
+        stacks = read_cpuprofile(a.what, notes)
+        note = " ".join(notes)
         if not any(st[-1].startswith("line ") for st in stacks):
             note += " It has no line by line detail, so it shows which FUNCTION is slow and where that function starts, not the slow line."
             print("NOTE: this profile has no line by line detail. It shows which FUNCTION is slow and where that function starts, not the slow line.\n")
