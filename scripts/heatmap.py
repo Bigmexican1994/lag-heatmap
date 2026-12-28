@@ -40,6 +40,9 @@ ntdll.NtQueryInformationProcess.argtypes = [ctypes.c_void_p, ctypes.c_ulong, cty
 HOSTS = {"powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "cmd.exe", "python.exe", "pythonw.exe", "node.exe",
          "bash.exe", "sh.exe", "git.exe", "schtasks.exe", "tasklist.exe", "nvidia-smi.exe", "conhost.exe", "curl.exe", "wmic.exe"}
 SCRIPT_HOSTS = {"powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "cmd.exe", "python.exe", "pythonw.exe", "node.exe", "bash.exe", "sh.exe"}
+PYTHONS = {"python3.exe"} | {"python%s3.%d.exe" % (w, n) for w in ("", "w") for n in range(6, 30)}      # the one from the Microsoft Store has its number in its name
+HOSTS |= PYTHONS
+SCRIPT_HOSTS |= PYTHONS
 EXT = r"\.(?:ps1|vbs|pyw?|m?js|cjs|bat|cmd|sh)"
 EPOCH = 11644473600
 
@@ -163,7 +166,7 @@ FILE = ("-file", "-f", "-fi", "-fil")           # PowerShell's option for "run t
 
 
 # options that stand alone. After any other one the next word may be its value, so then no name is shown at all
-ALONE = {"python": r"-[bBdEiIOPqsSuvx]+|--",
+ALONE = {"python": r"-[bBdEiIOPqsSuvx]+|-[WX].+|--",
          "bash": r"-[abefhiklmnprtuvxBCEHPT]+|--|--(login|norc|noprofile|posix|verbose|restricted|noediting)",
          "node": r"--|-i|--no-[\w-]+|--[\w-]+=.*|--inspect(-brk|-wait)?|--watch|--test|--expose[-_]gc|--enable-source-maps|--harmony|--interactive"
                  r"|--preserve-symlinks(-main)?|--trace-(warnings|deprecation|uncaught|exit|gc)|--throw-deprecation|--pending-deprecation"
@@ -175,7 +178,8 @@ def _script_in(host, args, depth=0, single=False):
     """Which script does this host run? Only the word in the script's own place counts. A file that is
     merely handed to a program is private: it is somebody's data, not the name of the program.
     single: a PowerShell or a bash wrote this line, so 'single quotes' hold a value together, too."""
-    host = {"pythonw": "python", "pwsh": "powershell", "sh": "bash", "cscript": "wscript"}.get(host, host)
+    seven = host == "pwsh"
+    host = "python" if host + ".exe" in PYTHONS else {"pythonw": "python", "pwsh": "powershell", "sh": "bash", "cscript": "wscript"}.get(host, host)
     words, i = _words(args, single or host == "bash"), 0
     while i < len(words):
         w, at = words[i]
@@ -195,6 +199,8 @@ def _script_in(host, args, depth=0, single=False):
             if low.startswith("-e") and low not in VALUE[host]:         # -EncodedCommand
                 return ""
             if not low.startswith("-"):
+                if seven and low.endswith(".ps1"):                      # PowerShell 7 takes the first word for a script file. The old one takes the line for a command
+                    return _named(w)
                 return _command(" ".join(w for w, _ in words[i:]), depth, host)
         elif host == "wscript":
             if not low.startswith("//"):
@@ -241,6 +247,7 @@ def _command(text, depth, shell):
     if quote:                                                           # a quote that never ends: nobody knows where the name stops
         return ""
     for piece, called in pieces:                                        # called: PowerShell's & "one path", never a whole command
+        piece = piece.lstrip(" @") if shell == "cmd" else piece           # @x.cmd is x.cmd, only quieter
         piece = re.sub(r"^[\s(@]*\(", "", piece)                         # (echo.text & more): what stands in brackets is a command like any other
         words, title = _words(piece, shell != "cmd"), False
         while words and (words[0][0].lower() in ("", "@", "@call", "call", ".", "{", "(", "try", "exec", "source", "start", "env", "nohup") or re.fullmatch(r"\w+=[^\s$`(]*", words[0][0])
@@ -298,8 +305,10 @@ def game_running(names):
     Add your own, one program name per line, in a file named games.txt next to SKILL.md."""
     known = set(GAMES)
     try:
-        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "games.txt"), encoding="utf-8-sig") as f:
-            known |= {bare(x) for x in f if x.strip() and not x.startswith("#")}
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "games.txt"), "rb") as f:
+            raw = f.read()
+        text = raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig", "replace")      # Windows PowerShell writes utf-16
+        known |= {bare(x) for x in text.splitlines() if x.strip() and not x.startswith("#")}
     except OSError:
         pass
     return next((n for n in names if bare(n) in known), "")

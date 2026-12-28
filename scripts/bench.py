@@ -119,7 +119,8 @@ def main():
     rng = random.Random(1)
     if x.numbers:
         try:
-            b, a = ([float(v) for v in open(f, encoding="utf-8-sig").read().split()] for f in x.numbers)
+            raw = [open(f, "rb").read() for f in x.numbers]                # Windows PowerShell writes utf-16 when it puts numbers into a file
+            b, a = ([float(v) for v in r.decode("utf-16" if r[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig").split()] for r in raw)
         except (OSError, ValueError) as e:
             sys.exit("STOPPED: each file has to hold numbers and nothing else, one per line. " + str(e))
         if not b or not a or not all(math.isfinite(v) for v in b + a):

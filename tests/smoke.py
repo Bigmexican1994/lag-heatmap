@@ -64,6 +64,10 @@ with tempfile.TemporaryDirectory() as T:
     open(p("b.txt"), "w").write("\n".join("5.%d" % i for i in range(9)))
     code, out = run("bench.py", "--numbers", p("a.txt"), p("b.txt"), "--unit", "MB")
     check("bench: plain numbers, lower is better", "VERDICT: FASTER" in out, out)
+    for f in "ab":                                      # what Windows PowerShell makes of  1,2,3 > a.txt
+        open(p(f + "16.txt"), "w", encoding="utf-16").write(open(p(f + ".txt")).read())
+    code, same = run("bench.py", "--numbers", p("a16.txt"), p("b16.txt"), "--unit", "MB")
+    check("bench: numbers that PowerShell saved read the same", same.splitlines()[-1:] == out.splitlines()[-1:] and "VERDICT: FASTER" in same, same)
     code, out = run("bench.py", "--numbers", p("a.txt"), p("a.txt"), "--unit", "MB")
     check("bench: the same numbers are NO REAL DIFFERENCE", "NO REAL DIFFERENCE" in out, out)
 
@@ -366,7 +370,7 @@ with tempfile.TemporaryDirectory() as T:
                   ("powershell.exe", r"powershell -c $ErrorActionPreference = 'Stop'; & 'C:\my jobs\z.ps1'", r"my jobs\z.ps1"),
                   ("cmd.exe", r'cmd /c start /min "SECRET1.py" C:\a\new.py', r"a\new.py"), ("cmd.exe", r'cmd /c start /wait /d C:\x "SECRET1.py" C:\a\new.py', r"a\new.py"),
                   ("powershell.exe", r"powershell -c $x = first.ps1; .\SECRET1.ps1", "powershell"),
-                  ("powershell.exe", "powershell -Command \"python -B -W 'ignore:see SECRET1.py here' C:/a/jobs/x.py\"", r"jobs\x.py"), ("bash.exe", "bash -c \"python3 -W 'ignore:see SECRET1.py here' /a/jobs/x.py\"", "bash"),
+                  ("powershell.exe", "powershell -Command \"python -B -W 'ignore:see SECRET1.py here' C:/a/jobs/x.py\"", r"jobs\x.py"), ("bash.exe", "bash -c \"python3 -W 'ignore:see SECRET1.py here' /a/jobs/x.py\"", r"jobs\x.py"),
                   ("cmd.exe", "cmd /c echo.SECRET1.py", "cmd"), ("cmd.exe", "cmd /c (echo.SECRET1.py & echo.done)", "cmd"), ("cmd.exe", "cmd /c @((echo.SECRET1.py) & x)", "cmd"), ("cmd.exe", r"cmd /c (python C:\a\jobs\x.py & echo y)", r"jobs\x.py"),
                   ("cmd.exe", "cmd /c echo:SECRET1.py", "cmd"),
                   ("cmd.exe", "cmd /c python -m unittest SECRET1", "python -m unittest"), ("powershell.exe", "powershell -c \"'SECRET1 notes.ps1'\"", "powershell")]
@@ -374,7 +378,22 @@ with tempfile.TemporaryDirectory() as T:
         check("heatmap: every shell is read by its own rules", got == [w for _, _, w in shells], str(got))
         plain = [heatmap.label_of(n, c) for n, c in (("python.exe", r"python -u -X utf8 C:\a\jobs\t.py x"), ("node.exe", "node --no-warnings --max-old-space-size=4096 --inspect C:/a/web/app.js"), ("bash.exe", "bash -x --norc C:/a/b/run.sh"))]
         check("heatmap: scripts behind everyday options still show", plain == [r"jobs\t.py", r"web\app.js", r"b\run.sh"], str(plain))
+        glued = [heatmap.label_of(n, c) for n, c in (("python.exe", r"python -Xutf8 jobs\a.py SECRET1.py"), ("python.exe", r'python -Wignore -B "C:\my jobs\b.py"'), ("python.exe", 'python -W"ignore:see SECRET1.py" jobs/c.py'),
+                 ("pwsh.exe", r'pwsh -NoProfile "jobs\Night Shift.ps1" -mode SECRET1.ps1'), ("powershell.exe", 'powershell "SECRET1 notes.ps1"'), ("cmd.exe", r"cmd /c @jobs\build.cmd"), ("cmd.exe", "cmd /c @echo.SECRET1.cmd"))]
+        store = [heatmap.label_of(n, c) for n, c in (("python3.12.exe", r"python3.12.exe -u jobs\a.py SECRET1.py"), ("python3.exe", "python3 -c \"print('SECRET1.py')\""), ("pythonw3.13.exe", "pythonw3.13 jobs/b.pyw"), ("python3.11.exe", "python3.11 -m http.server"))]
+        check("heatmap: the Python of the Microsoft Store shows its scripts, too", store == [r"jobs\a.py", "python3", r"jobs\b.pyw", "python3.11 -m http.server"], str(store))
+        check("heatmap: a value glued to its option does not hide the script", glued == [r"jobs\a.py", r"my jobs\b.py", r"jobs\c.py", r"jobs\Night Shift.ps1", "powershell", r"jobs\build.cmd", "cmd"], str(glued))
         check("heatmap: a script behind start /min still shows", heatmap.label_of("cmd.exe", r'cmd /c start "" /min /b jobs\nightly.cmd') == r"jobs\nightly.cmd", "")
+        os.makedirs(p("skill/scripts"), exist_ok=True)
+        real_file, got = heatmap.__file__, []
+        heatmap.__file__ = p("skill/scripts/heatmap.py")
+        for enc in ("utf-8", "utf-8-sig", "utf-16"):
+            open(p("skill/games.txt"), "w", encoding=enc).write("# mine\nMyGame.exe\nother\n")
+            got.append(heatmap.game_running(["code.exe", "mygame.exe"]))
+        open(p("skill/games.txt"), "wb").write("Pok\u00e9.exe\r\nMyGame.exe\r\n".encode("cp1252"))
+        got.append(heatmap.game_running(["mygame.exe"]))
+        heatmap.__file__ = real_file
+        check("heatmap: your own list of games works however Windows saved it", got == ["mygame.exe"] * 4, str(got))
         said = [starts.shown(c, False) for c in ('git commit --message="fix --SECRET1 now"', "curl --data='a --SECRET1 b' http://x", 'python x.py "see --SECRET1"', 'python x.py "--SECRET1 is private"', 'git commit -m"a --SECRET1"',
                                                    'git -C "C:\\work\\\\" commit -m "see --SECRET1 now"', 'git commit -m don\'t "a \' --SECRET1 b"')]
         check("starts: a word inside a quoted value is not an option", "SECRET1" not in "".join(said) and said[0].startswith("--message"), str(said))
