@@ -1,14 +1,17 @@
-<p align="center">
+<p>
+<picture>
+  <source media="(max-width: 600px)" srcset="assets/hero-phone.svg">
   <img src="assets/hero.svg" width="100%" alt="lag-heatmap. See what's slowing you down, fix it, and prove the fix worked. A heat map fills in, the worst row is marked, it gets fixed, and the test says faster.">
+</picture>
 </p>
 
 <p align="center">
   <a href="https://github.com/Bigmexican1994/lag-heatmap/actions/workflows/tests.yml"><img src="https://github.com/Bigmexican1994/lag-heatmap/actions/workflows/tests.yml/badge.svg" alt="tests"></a>
 </p>
 
-A skill for [Claude Code](https://claude.com/claude-code). Say "why is my PC slow?" or "make this script faster" and it measures first, instead of guessing.
+A skill for [Claude Code](https://claude.com/claude-code). Say "why is my PC slow?", "why is this app lagging?" or "make this script faster", and it measures first instead of guessing.
 
-Guesses about what is slow are usually wrong. The first time this was used, the obvious suspect (a small animation on screen) was innocent, and a hidden page behind it was burning 60% of a processor core. Only measuring showed that.
+Guesses about what is slow are often wrong. The first time this was used, the obvious suspect (a small animation on screen) was innocent, and a hidden page behind it was burning 60% of a processor core. Only measuring showed that.
 
 ## Install
 
@@ -28,8 +31,11 @@ You need [Python](https://www.python.org/downloads/) 3.8 or newer. On Mac and Li
 
 ## How it works
 
-<p align="center">
+<p>
+<picture>
+  <source media="(max-width: 600px)" srcset="assets/how-it-works-phone.svg">
   <img src="assets/how-it-works.svg" width="100%" alt="Four steps. 1, measure: see where the time and memory go. 2, rank: worst one first. 3, fix one: one change at a time, keep the undo. 4, prove it: old and new take turns, rule out luck.">
+</picture>
 </p>
 
 1. **Measure.** A heat map of the whole PC, or a flame graph of one program.
@@ -41,8 +47,11 @@ Then around again, because fixing the worst one changes the order of the rest.
 
 ## The picture you get
 
-<p align="center">
-  <img src="assets/heatmap-sample.png" width="92%" alt="A sample heat map. One row per program, one column per second. A report script stands out as the busiest.">
+<p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/heatmap-sample-dark.png">
+  <img src="assets/heatmap-sample.png" width="100%" alt="A sample heat map. One row per program, one column per second. A report script stands out as the busiest.">
+</picture>
 </p>
 
 Drawn by the tool from made up numbers. One row per program, one column per second, stronger color means more of the chip. Fifty short PowerShell runs all say "powershell.exe" in Task Manager. Here they carry the name of the script they ran.
