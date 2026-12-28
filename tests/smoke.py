@@ -464,6 +464,19 @@ with tempfile.TemporaryDirectory() as T:
                   'tool --session-id "first ""second"" third" --next', 'mysql -p"first second" --next',
                   'tool "--api-key=first second" --next', "curl -H 'Cookie: a=first; b=second' --next")]
         check("starts: the whole quoted value stays hidden in --full", all("[hidden]" in x and "first" not in x and "second" not in x and "--next" in x for x in quoted))
+        inside = [r'tool "--api-key=first \"middle\" second" --next', 'tool "--token=first ""middle"" second" --next',
+                  "curl -H 'Cookie: a=first''s; b=second' --next", 'curl -H "Authorization: first\'s second" --next',
+                  'tool --key "first\\\nsecond" --next', 'curl -H " Cookie: a=first; b=second" --next',
+                  subprocess.list2cmdline(["tool", '--token=first"second', "--next"]),
+                  'tool "--token first second" --next', 'tool --token=[hidden]second --next', 'tool "--token" "first second" --next']
+        inside += [subprocess.list2cmdline([app, arg + 'first "middle" second', "--next"]) for app, arg in
+                   (("curl", "--header=Cookie: a="), ("curl", "--user="), ("curl", "-ume:"), ("curl", "--data-raw="), ("mysql", "-p"))]
+        safe = [starts.shown(c, True) for c in inside]
+        check("starts: embedded quotes and a literal [hidden] do not expose the rest", all(x.count("[hidden]") == 1 and
+              not re.search("first|middle|second", x) and x.endswith(" --next") for x in safe))
+        check("starts: cleaning again leaves the next option alone", all(starts.clean(x) == x for x in safe))
+        check("starts: a short option cannot cover up another option and leave its value", "second" not in starts.shown('tool -u --token "first second"', True))
+        check("starts: a missing closing quote hides the rest", starts.shown('tool "--token=first \\" second --next', True) == 'tool "--token=[hidden]"')
         row = __import__("collections").Counter()
         for i in range(10):
             heatmap.spread(row, 1.03, i * 1.03, (i + 1) * 1.03, 1.0, 10)      # one core, steady, looks that drift
@@ -626,6 +639,18 @@ with tempfile.TemporaryDirectory() as T:
         seen, got = world(versions, commands), ask_starts(versions, commands)
         check("two Python versions running the same module are two starts in both reports",
               seen == {"python -m http.server": 2} and got.count("  python -m http.server  <  ") == 2, str(seen) + got)
+        for why, child, boss, kid, count in (
+                ("Store handoff", "python3.12.exe", r'C:\env\Scripts\python.exe -m app "one two"', r'C:\Store\python.exe -m app "one two"', 1),
+                ("two words", "python3.12.exe", r'C:\env\Scripts\python.exe -m app "one two"', r"C:\Store\python.exe -m app one two", 2),
+                ("empty word", "python3.12.exe", r'C:\env\Scripts\python.exe -m app ""', r"C:\Store\python.exe -m app", 2),
+                ("32 bit folder", "python3.12.exe", r"C:\Python310-32\python.exe -m app", r"C:\Store\python.exe -m app", 2),
+                ("free threaded folder", "python3.12.exe", r"C:\Python313t\python.exe -m app", r"C:\Store\python.exe -m app", 2),
+                ("same path", "python.exe", r"C:\Py\python.exe -m app", "C:/Py/python.exe -m app", 2),
+                ("another launcher", "py.exe", r"C:\Py\python.exe -m app", "py -m app", 2)):
+            new, cmds = [(51, 5, child, 50), (50, 0, "python.exe", 1)], {50: boss, 51: kid}
+            seen, got = world(new, cmds), ask_starts(new, cmds)
+            check("both reports count Python starts: " + why, seen == {"python -m app": count} and
+                  ("started once: python -m app" in got if count == 1 else got.count("  python -m app  <  ") == 2), str(seen) + got)
         got = ask_starts(versions, {50: "python3.10 one/src/run.py", 51: "python3.12 two/src/run.py"})
         check("starts: warns about relative names", "RELATIVE" in got and r"src\run.py" in got and "one/" not in got, got)
         got = ask_starts([(50, 0, "cmd.exe", 1), (51, 5, "python.exe", 50), (52, 9, "python.exe", 50)], {50: r"cmd /c python C:\a\old.py & python C:\a\old.py", 51: r"python C:\a\old.py", 52: r"python C:\a\old.py"})

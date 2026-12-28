@@ -24,17 +24,20 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import heatmap as H
 
 # A value can contain spaces. An opening quote without a closing one hides the rest of the line.
-ARG = r"""(?:"(?:[^"\\]|\\.)*(?:"|\\?$)|'(?:[^'\\]|\\.)*(?:'|\\?$)|[^\s"'])+"""
+ARG = r"""(?s:"(?:[^"\\]|\\.)*(?:"|\\?$)|'(?:[^'\\]|\\.)*(?:'|\\?$)|\\"(?:[^"\\]|\\[^"])*\\"|\\\\|(?<![\s=:])\\"(?=\S)|[^\s"'])+"""
 PRIVATE = r"[\w-]*(?:key|token|secret|passw\w*|pwd|bearer|cookie|credential\w*|auth|session[\w-]*|signature)"
+CURL = r"--(?:data(?:-\w+)*|form(?:-string)?|(?:proxy-)?user)"
+# Start ARG at the opening quote for "--api-key=two words", at the value for --api-key="two words".
+TOGETHER = r"(?:--header=)?(?:" + PRIVATE + r"|(?:proxy-)?authorization|" + CURL + r")(?:\s*[:=]\s*|\s+)|-[dFu](?![\"'])[\s=]*"
+APART = r"(?<![\w-])" + PRIVATE + r"(?:[\"']?[\s:=]+|(?=[\"']))"
+# A private field inside a longer quoted word can run to the end of it.
+INSIDE = r"(?<!\S)(?=[\"'][^\"']+?(?<![\w-])" + PRIVATE + r"\s*[:=])"
 HIDE = [(re.compile(p, re.I), r) for p, r in (
     (r"(://)[^/\s@\"']+@", r"\1[hidden]@"),                                             # https://name:password@host
+    (r"(?:(?=([\"'])(" + TOGETHER + r"))|(" + APART + r")|" + INSIDE + r")" + ARG, r"\1\2\3[hidden]\1"),
     (r"((?:proxy-)?authorization[\"'\s:=]+)[^\"'\r\n]+", r"\1[hidden]"),                 # the whole header, scheme and token
-    (r"(\"" + PRIVATE + r"\s*[:=])[^\"]+", r"\1[hidden]"),                                    # "--api-key=two words", "Cookie: a=b; c=d"
-    (r"('" + PRIVATE + r"\s*[:=])[^']+", r"\1[hidden]"),
-    (r"(" + PRIVATE + r"(?:[\"']?[\s:=]+|(?=[\"'])))(?!\[hidden\])" + ARG, r"\1[hidden]"),
-    (r"(\bmysql\w*(?:\.exe)?\"?\s(?:.*?\s)?-p)" + ARG, r"\1[hidden]"),
-    (r"(\s(?:-d|-F|--data(?:-\w+)*|--form(?:-string)?)[\s=]*)" + ARG, r"\1[hidden]"),
-    (r"(\s(?:-u[\s=]*|--(?:proxy-)?user[\s=]+))" + ARG, r"\1[hidden]"),
+    (r"(\bmysql\w*(?:\.exe)?\"?\s(?:.*?\s)?)(?:(?=[\"'](-p))|(-p))" + ARG, r"\1\2\3[hidden]"),
+    (r"(\s(?:-[dFu][\s=]*|" + CURL + r"[\s=]+|[\"'](?:-[dFu]|" + CURL + r")[\"'][\s=]+))" + ARG, r"\1[hidden]"),
     (r"\b(?:sk|pk|rk|ghp|gho|ghs|github_pat|glpat|xox[abeprs]|AKIA|ASIA|AIza|eyJ|hf|npm)[-_A-Za-z0-9.]{8,}", "[hidden]"),
     (r"(?<![\w\\/.-])[A-Za-z0-9_+=-]{32,}(?![\w\\/.-])", "[hidden]"))]                    # any long random looking word
 

@@ -346,7 +346,7 @@ def spread(row, work, a, b, every, cols):
 def which_python(name, path):
     """(does it run without a window, "12" for Python 3.12 or "" when nothing says so). name: what Windows calls the program. path: how it was started."""
     names, folder = (bare(name), bare(os.path.basename(path))), os.path.basename(os.path.dirname(path))
-    found = [re.search(r"3\.(\d+)$", n) for n in names] + [re.fullmatch(r"(?:py(?:thon)?3\.?|3\.)(\d+)", folder, re.I)]
+    found = [re.search(r"3\.(\d+)$", n) for n in names] + [re.fullmatch(r"(?:py(?:thon)?3\.?|3\.)(\d+)t?(?:-32|-64)?", folder, re.I)]
     return any(n.startswith("pythonw") for n in names), next((m[1] for m in found if m), "")
 
 
@@ -356,17 +356,23 @@ def passed_on(boss, kid, name, child=""):
     cut = [_words(x) for x in (boss, kid)]
     if min(map(len, cut)) < 2:
         return False
+    name = name.lower()
+    if name in PYTHONS:
+        # The launcher passes on words, so "one two" and one two are different.
+        a, b = ([w for w, _ in words] for words in cut)
+        if name in ("py.exe", "pyw.exe"):
+            if re.fullmatch(WHICH, a[1]):
+                a.pop(1)                              # the choice of Python was meant for py
+        else:
+            if child and (child.lower() not in PYTHONS or child.lower() in ("py.exe", "pyw.exe")):
+                return False
+            # A virtual environment can change the path and the Store can change the name.
+            one, two = which_python(name, a[0]), which_python(child, b[0])
+            if one[0] != two[0] or one[1] and two[1] and one[1] != two[1]:
+                return False
+        return a[1:] == b[1:] and os.path.normcase(a[0]) != os.path.normcase(b[0])
     flat = lambda s: re.sub(r"[\s\"'()]+", " ", s).strip()
     own, told = (flat(x[w[1][1]:]) for x, w in zip((boss, kid), cut))
-    name = name.lower()
-    if name in ("py.exe", "pyw.exe"):
-        own = re.sub("^(?:%s) " % WHICH, "", own)       # that was meant for py. The Python that it starts does not get it
-    elif name in PYTHONS:
-        # A virtual environment changes the path, and with the Python of the Microsoft Store the name, too (python.exe starts
-        # python3.12.exe). So it is a second start only when both say which Python they are, and those are two different ones.
-        one, two = which_python(name, cut[0][0][0]), which_python(child, cut[1][0][0])
-        if one[0] != two[0] or one[1] and two[1] and one[1] != two[1]:
-            return False
     if name not in ("cmd.exe", "powershell.exe", "pwsh.exe", "bash.exe", "sh.exe"):
         return told == own and flat(cut[0][0][0]).lower() != flat(cut[1][0][0]).lower()
     host, i = "cmd" if name == "cmd.exe" else "bash" if name in ("bash.exe", "sh.exe") else "powershell", 1
