@@ -39,7 +39,7 @@ with tempfile.TemporaryDirectory() as T:
     text = open(os.path.join(ROOT, "SKILL.md"), encoding="utf-8").read()
     head = text.split("---")[1]
     desc = re.search(r"^description: (.+)$", head, re.M)
-    check("SKILL.md has a name and a description under 1,024 letters", "name: speed-up" in head and bool(desc) and len(desc.group(1)) <= 1024, head)
+    check("SKILL.md has a name and a description under 1,024 letters", "name: lag-heatmap" in head and bool(desc) and len(desc.group(1)) <= 1024, head)
     told = set(re.findall(r"scripts/\w+\.py|references/[\w.-]+\.md", text)) - {"references/my-pc.md"}
     check("every file SKILL.md points to exists", all(os.path.exists(os.path.join(ROOT, t)) for t in told), str(told))
 

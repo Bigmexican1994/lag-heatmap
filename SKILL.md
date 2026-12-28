@@ -1,5 +1,5 @@
 ---
-name: speed-up
+name: lag-heatmap
 description: Finds where every second and gigabyte really goes, then makes it faster with proof. Draws a heat map of the whole PC or a flame graph of one program, ranks the worst, fixes one thing at a time, and tests each fix before and after with a luck check. Use whenever the user says "speed it up", "make it faster", "speed pass", "optimize this", "optimize my PC", "run the heat map", "flame graph", "what is eating my PC", "why is it slow", or complains about lag, high CPU, memory filling up, low frames, or a slow script, page, build, query or test, even if they never say "optimize".
 ---
 

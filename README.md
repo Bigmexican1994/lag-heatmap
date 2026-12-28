@@ -1,9 +1,9 @@
 <p align="center">
-  <img src="assets/hero.svg" width="100%" alt="speed-up. Find what is really slow, fix one thing, and prove it helped with a check for luck. A heat map fills in, the worst row is marked, it gets fixed, and the test says faster.">
+  <img src="assets/hero.svg" width="100%" alt="lag-heatmap. See what's slowing you down, fix it, and prove the fix worked. A heat map fills in, the worst row is marked, it gets fixed, and the test says faster.">
 </p>
 
 <p align="center">
-  <a href="https://github.com/Bigmexican1994/speed-up/actions/workflows/tests.yml"><img src="https://github.com/Bigmexican1994/speed-up/actions/workflows/tests.yml/badge.svg" alt="tests"></a>
+  <a href="https://github.com/Bigmexican1994/lag-heatmap/actions/workflows/tests.yml"><img src="https://github.com/Bigmexican1994/lag-heatmap/actions/workflows/tests.yml/badge.svg" alt="tests"></a>
 </p>
 
 A skill for [Claude Code](https://claude.com/claude-code). Say "why is my PC slow?" or "make this script faster" and it measures first, instead of guessing.
@@ -13,7 +13,7 @@ Guesses about what is slow are usually wrong. The first time this was used, the 
 ## Install
 
 ```
-git clone https://github.com/Bigmexican1994/speed-up "$HOME/.claude/skills/speed-up"
+git clone https://github.com/Bigmexican1994/lag-heatmap "$HOME/.claude/skills/lag-heatmap"
 ```
 
 That line works in PowerShell, Mac and Linux. In the old Command Prompt, put `%USERPROFILE%` where it says `$HOME`, and write `cd /d` where it says `cd`.
@@ -62,7 +62,7 @@ Drawn by the tool from made up numbers. One row per program, one column per seco
 Try the last one on the two small scripts in `examples/`:
 
 ```
-cd "$HOME/.claude/skills/speed-up"
+cd "$HOME/.claude/skills/lag-heatmap"
 python scripts/bench.py --before "python examples/old.py" --after "python examples/new.py" --same-output
 ```
 
@@ -137,7 +137,7 @@ Everything. The scripts send nothing anywhere. Pictures and data go in `runs/`, 
 
 ## Help out
 
-Found a wrong number or a program it labels badly? [Open an issue](https://github.com/Bigmexican1994/speed-up/issues). See [CONTRIBUTING.md](CONTRIBUTING.md).
+Found a wrong number or a program it labels badly? [Open an issue](https://github.com/Bigmexican1994/lag-heatmap/issues). See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
