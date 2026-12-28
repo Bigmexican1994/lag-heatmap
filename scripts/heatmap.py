@@ -213,6 +213,8 @@ def _script_in(host, args, depth=0, single=False):
         elif host == "wscript":
             if not low.startswith("//"):
                 return _named(w)
+        elif host == "python" and re.fullmatch(r"-m[\w.]+", w):         # -mpip is -m pip
+            return "python -m " + w[2:]
         elif host == "python" and w == "-m":
             return "python -m " + words[i + 1][0] if rest and re.fullmatch(r"[\w.]+", words[i + 1][0]) else ""
         elif host == "python" and w.startswith("-c") or host == "node" and re.match(r"-[ep]|--(eval|print|run)(=|$)", w):
@@ -431,7 +433,7 @@ def watch(seconds, every, look):
             top[lab] = (pid, c / dur)
     return {"seconds": dur, "every": every, "looks": n, "cols": cols, "cores": {k: sum(r.values()) / dur for k, r in rows.items()},
             "rows": {k: [round(r.get(i, 0) / (every if i < cols - 1 else max(dur - (cols - 1) * every, 0.01)), 4) for i in range(cols)] for k, r in rows.items()}, "top_pid": top,
-            "same_name": {k: len(PATHS[k]) for k in rows if len(PATHS.get(k, ())) > 1}, "mem": dict(mem), "io": dict(io), "starts": dict(starts), "procs": len(prev), "look_ms": 1000 * sum(look_cost) / len(look_cost),
+            "same_name": {k: len(PATHS[k]) for k in set(rows) | set(mem) if len(PATHS.get(k, ())) > 1}, "mem": dict(mem), "io": dict(io), "starts": dict(starts), "procs": len(prev), "look_ms": 1000 * sum(look_cost) / len(look_cost),
             "game": game_running({v[0] for v in prev.values()}), "full_screen": full_screen()}
 
 
@@ -453,6 +455,12 @@ def machine():
 
 EDGES = [0.02, 0.05, 0.10, 0.25, 0.50, 1.0, 2.0]              # cores; a cell under the first edge stays empty
 LIGHT = ["#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"]
+
+
+def same_name(d):
+    """Scripts are shown by folder and file name. Two different ones can share that, and then they share a row. Only full paths can tell."""
+    twins = sorted((d.get("same_name") or {}).items())
+    return "SAME NAME, DIFFERENT FILES, so their numbers are added up: " + " | ".join("%s (%d files)" % x for x in twins) if twins else ""
 
 
 def page(d, m, top, title):
@@ -492,10 +500,10 @@ table{border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
     total = sum(v for k, v in d["cores"].items())
     return """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>%s</title><style>%s</style>
 <h1>%s</h1><p>%s, watched %.0f seconds. All programs together used %.2f of %d threads. %d programs running, up %.1f hours. The stronger a square stands out, the more of the chip that program used at that moment.</p>
-<div class="key"><b>Cores:</b>%s</div><div class="plot">%s</div>
+<p>%s</p><div class="key"><b>Cores:</b>%s</div><div class="plot">%s</div>
 <h2>Memory promised to each program</h2><p>%.1f of %.1f GB promised, %.1f GB of memory free.</p>%s
 <h2>Started over and over while I watched</h2><p>At least this many. A program that lived less than a tenth of a second can slip by.</p>%s""" % (
-        html.escape(title), css, html.escape(title), time.strftime("%d %b %Y %H:%M"), d["seconds"], total, m["threads"], d["procs"], m["uptime_h"], key, "".join(s),
+        html.escape(title), css, html.escape(title), time.strftime("%d %b %Y %H:%M"), d["seconds"], total, m["threads"], d["procs"], m["uptime_h"], html.escape(same_name(d)), key, "".join(s),
         m["commit_gb"], m["commit_max_gb"], m["ram_free_gb"],
         table(["program", "GB"], [(k, "%.2f" % (v / 2**30)) for k, v in sorted(d["mem"].items(), key=lambda x: -x[1])[:15]]),
         table(["program", "starts", "a minute"], [(k, v, "%.0f" % (60 * v / d["seconds"])) for k, v in sorted(d["starts"].items(), key=lambda x: -x[1])[:12]]))
@@ -571,7 +579,7 @@ def main():
     print("\nRANKED BY MEMORY PROMISED: " + " | ".join("%s %.2f" % (k, v / 2**30) for k, v in sorted(d["mem"].items(), key=lambda x: -x[1])[:12]))
     print("STARTED MOST, a minute, at least (%.0f in all): " % (60 * sum(d["starts"].values()) / d["seconds"]) + (" | ".join("%s %.0f" % (k, 60 * v / d["seconds"]) for k, v in sorted(d["starts"].items(), key=lambda x: -x[1])[:10]) or "nothing"))
     if d["same_name"]:
-        print("SAME NAME, DIFFERENT FILES, so their numbers are added up: " + " | ".join("%s (%d files)" % x for x in d["same_name"].items()))
+        print(same_name(d))
     if before:
         compare(d, old)
         if newer:

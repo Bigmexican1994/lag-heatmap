@@ -90,7 +90,8 @@ def judge(b, a, unit, floor, rng):
     p, lean = luck(b, a)
     print("before: middle %.4g %s (best %.4g, worst %.4g, %d runs)" % (mb, unit, min(b), max(b), len(b)))
     print("after:  middle %.4g %s (best %.4g, worst %.4g, %d runs)" % (ma, unit, min(a), max(a), len(a)))
-    print(("before / after = %.2fx, 95%% range %.2fx to %.2fx" % (mb / ma, lo, hi) if ratio else "before minus after = %.4g %s (there is a zero in it, so no \"times faster\")" % (mb - ma, unit))
+    times = lambda x: ("%.2fx" if x >= 0.1 else "%.2gx") % x        # a thousand times slower is not 0.00x
+    print(("before / after = %s, 95%% range %s to %s" % tuple(map(times, (mb / ma, lo, hi))) if ratio else "before minus after = %.4g %s (there is a zero in it, so no \"times faster\")" % (mb - ma, unit))
           + " | luck alone separates them this well %s of the time" % ("%.2f%%" % (100 * p) if p >= 0.0001 else "less than 0.01%"))
     agree = (lean > 0) == (mb > ma)         # the middle run can say faster while most runs got slower
     real = p < 0.01 and abs(mb - ma) > floor * abs(mb) * (1 + 1e-9) and agree       # the last digits are only rounding

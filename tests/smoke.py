@@ -72,6 +72,9 @@ with tempfile.TemporaryDirectory() as T:
     check("bench: a unit that was asked for is shown, seconds too", re.search(r"before: middle [\d.]+ s \(", secs) is not None, secs)
     for f in "ab":
         open(p(f + "0.txt"), "w").write("\n".join(repr(float(v) * 1e-20) for v in open(p(f + ".txt")).read().split()))
+    open(p("quick.txt"), "w").write("\n".join("0.00%d" % i for i in range(11, 20)))
+    code, slow = run("bench.py", "--numbers", p("quick.txt"), p("a.txt"))
+    check("bench: a thousand times slower is not shown as 0.00x", "0.00x" not in slow and re.search(r"before / after = 0\.0001\d*x", slow) is not None and "VERDICT: SLOWER" in slow, slow)
     code, tiny = run("bench.py", "--numbers", p("a0.txt"), p("b0.txt"))
     same = [re.search(r"before / after = (.*?) \|", x).group(1) for x in (tiny, secs)]
     check("bench: very small readings give the same answer as big ones", same[0] == same[1], str(same))
@@ -289,11 +292,14 @@ with tempfile.TemporaryDirectory() as T:
     json.dump({"nodes": nodes, "samples": [2, 3, 4], "timeDeltas": [9000, 1000, 50000]}, open(p("engine.cpuprofile"), "w"))
     good, hurt = {"nodes": [fn(1, "(root)", [2, 3]), fn(2, "hot", []), fn(3, "cold", [])], "samples": [2, 3, 3, 3], "timeDeltas": [100] * 4}, []
     for bad_ in ({}, {"timeDeltas": [100]}, {"timeDeltas": [100, None, 100, 100]}, {"nodes": good["nodes"] + [fn(4, "a", [5]), fn(5, "b", [4])], "samples": [2, 3, 4, 5]},
-                 {"nodes": good["nodes"][:2] + [dict(fn(3, "cold", []), positionTicks=[{"line": 1}])]}):
+                 {"nodes": good["nodes"][:2] + [dict(fn(3, "cold", []), positionTicks=[{"line": 1}])]}, {"nodes": [fn(None, "(root)", [2, 3])] + good["nodes"][1:]}):
         json.dump(dict(good, **bad_), open(p("hurt.cpuprofile"), "w"))
         code, out = run("flame.py", "cpuprofile", p("hurt.cpuprofile"), "--out", T, "--name", "hurt")
         hurt.append((code != 0, "I cannot read" in out, "Traceback" in out))
-    check("flame: a profile with missing times or a ring in it is refused", hurt == [(False, False, False)] + [(True, True, False)] * 4, str(hurt))
+    check("flame: a profile with missing times or a ring in it is refused", hurt == [(False, False, False)] + [(True, True, False)] * 5, str(hurt))
+    json.dump({k: v for k, v in good.items() if k != "timeDeltas"}, open(p("hurt.cpuprofile"), "w"))
+    code, out = run("flame.py", "cpuprofile", p("hurt.cpuprofile"), "--out", T, "--name", "hurt")
+    check("flame: a profile without any times says so", code == 0 and "has no times in it" in out and re.search(r"75\.0% +75\.0% +cold", out) is not None, out)
     out = flame.read_cpuprofile(p("engine.cpuprofile"))
     check("flame: the engine's own work counts, waiting does not", sum(out.values()) == 10000 and len(out) == 2, str(out))
     json.dump({"nodes": nodes, "samples": [3] * 9 + [2] * 3}, open(p("no_times.cpuprofile"), "w"))
@@ -396,15 +402,18 @@ with tempfile.TemporaryDirectory() as T:
                  ("pwsh.exe", r'pwsh -NoProfile "jobs\Night Shift.ps1" -mode SECRET1.ps1'), ("powershell.exe", 'powershell "SECRET1 notes.ps1"'), ("cmd.exe", r"cmd /c @jobs\build.cmd"), ("cmd.exe", "cmd /c @echo.SECRET1.cmd"))]
         store = [heatmap.label_of(n, c) for n, c in (("python3.12.exe", r"python3.12.exe -u jobs\a.py SECRET1.py"), ("python3.exe", "python3 -c \"print('SECRET1.py')\""), ("pythonw3.13.exe", "pythonw3.13 jobs/b.pyw"), ("python3.11.exe", "python3.11 -m http.server"))]
         check("heatmap: the Python of the Microsoft Store shows its scripts, too", store == [r"jobs\a.py", "python3", r"jobs\b.pyw", "python -m http.server"], str(store))
-        pair = [heatmap.label_of(*x) for x in (("cmd.exe", "cmd /c python3.12 -m pip list"), ("python3.12.exe", "python3.12  -m pip list"), ("py.exe", "py -m pip list"))]
+        half_ = {"cores": {"x": 1.0}, "cols": 4, "rows": {"x": [1, 1, 1, 1]}, "seconds": 2.0, "procs": 1, "mem": {}, "starts": {}}
+        pair = [heatmap.label_of(*x) for x in (("cmd.exe", "cmd /c python3.12 -m pip list"), ("python.exe", "python -B -mpip list"), ("python3.12.exe", "python3.12  -m pip list"), ("py.exe", "py -m pip list"))]
         launch = [heatmap.label_of(*x) for x in (("py.exe", r"py -3.12 jobs\a.py SECRET1"), ("pyw.exe", r"pyw jobs\a.py"), ("cmd.exe", r"cmd /c py -V:3.12 jobs\a.py"), ("py.exe", "py -c SECRET1.py"))]
         once = [heatmap.passed_on(*x) for x in ((r"cmd /c py -3 jobs\a.py x", r"py  -3 jobs\a.py x", "cmd.exe"), (r"py  -3 jobs\a.py x", r'"C:\P\python.exe" jobs\a.py x', "py.exe"),
                                                 (r"py jobs\a.py x", r"C:\P\python.exe jobs\a.py y", "py.exe"))]
         check("heatmap: a script behind the py launcher shows, and is one start", launch == [r"jobs\a.py"] * 3 + ["py"] and once == [True, True, False], str((launch, once)))
-        check("heatmap: the same job has the same name, whichever Python runs it", pair == ["python -m pip"] * 3, str(pair))
+        check("heatmap: the same job has the same name, whichever Python runs it", pair == ["python -m pip"] * 4, str(pair))
         for x in (r"C:\one\src\main.py", r"C:\two\src\main.py", "C:/two/src/MAIN.py", r"src\main.py", r"C:\one\src\only.py"):
             heatmap.label_of("python.exe", 'python "%s" SECRET1' % x)
         many = {k: len(v) for k, v in heatmap.PATHS.items() if k in (r"src\main.py", r"src\only.py")}
+        calm = {k: v for k, v in dict(half_, same_name={r"src\<main>.py": 2}).items()}
+        check("heatmap: the picture says so, too", "SAME NAME" in heatmap.page(calm, heatmap.machine(), 5, "t") and "&lt;main&gt;.py (2 files)" in heatmap.page(calm, heatmap.machine(), 5, "t") and "SAME NAME" not in heatmap.page(half_, heatmap.machine(), 5, "t"), "")
         check("heatmap: it knows when one name stands for two files", many == {r"src\main.py": 2, r"src\only.py": 1}, str(many))
         check("heatmap: a value glued to its option does not hide the script", glued == [r"jobs\a.py", r"my jobs\b.py", r"jobs\c.py", r"jobs\Night Shift.ps1", "powershell", r"jobs\build.cmd", "cmd"], str(glued))
         check("heatmap: a script behind start /min still shows", heatmap.label_of("cmd.exe", r'cmd /c start "" /min /b jobs\nightly.cmd') == r"jobs\nightly.cmd", "")

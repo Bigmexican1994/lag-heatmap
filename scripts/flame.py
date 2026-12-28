@@ -93,10 +93,12 @@ def read_cpuprofile(path):
             todo += nodes[nid].get("children", [])
         times = p.get("timeDeltas") or []
         numbers = times + [t[k] for n in p["nodes"] for t in n.get("positionTicks", []) for k in ("ticks", "line")]
-        if reach != set(nodes) or times and len(times) != len(p.get("samples", [])) or not all(isinstance(x, (int, float)) for x in numbers):
+        if None in nodes or reach != set(nodes) or times and len(times) != len(p.get("samples", [])) or not all(isinstance(x, (int, float)) for x in numbers):
             raise ValueError("damaged")
     except (OSError, ValueError, TypeError, KeyError):
         sys.exit("I cannot read %s as a profile. It has to be a .cpuprofile file from Node or Chrome." % os.path.basename(path or "nothing"))
+    if p.get("samples") and not times:
+        print("NOTE: this profile has no times in it, so every look counts the same. The shares are rougher than usual.\n")
     parent = {c: n["id"] for n in p["nodes"] for c in n.get("children", [])}
     spent, seen = collections.Counter(), collections.Counter(p.get("samples", []))
     for sid, dt in zip(p.get("samples", []), p.get("timeDeltas") or [1] * len(seen and p["samples"])):        # no times in it? Then every look counts the same
