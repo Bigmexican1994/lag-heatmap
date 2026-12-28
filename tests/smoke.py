@@ -68,6 +68,13 @@ with tempfile.TemporaryDirectory() as T:
         open(p(f + "16.txt"), "w", encoding="utf-16").write(open(p(f + ".txt")).read())
     code, same = run("bench.py", "--numbers", p("a16.txt"), p("b16.txt"), "--unit", "MB")
     check("bench: numbers that PowerShell saved read the same", same.splitlines()[-1:] == out.splitlines()[-1:] and "VERDICT: FASTER" in same, same)
+    code, secs = run("bench.py", "--numbers", p("a.txt"), p("b.txt"), "--unit", "s")
+    check("bench: a unit that was asked for is shown, seconds too", re.search(r"before: middle [\d.]+ s \(", secs) is not None, secs)
+    for f in "ab":
+        open(p(f + "0.txt"), "w").write("\n".join(repr(float(v) * 1e-20) for v in open(p(f + ".txt")).read().split()))
+    code, tiny = run("bench.py", "--numbers", p("a0.txt"), p("b0.txt"))
+    same = [re.search(r"before / after = (.*?) \|", x).group(1) for x in (tiny, secs)]
+    check("bench: very small readings give the same answer as big ones", same[0] == same[1], str(same))
     code, out = run("bench.py", "--numbers", p("a.txt"), p("a.txt"), "--unit", "MB")
     check("bench: the same numbers are NO REAL DIFFERENCE", "NO REAL DIFFERENCE" in out, out)
 
@@ -280,6 +287,13 @@ with tempfile.TemporaryDirectory() as T:
     frame = lambda i, name, url, kids=(): {"id": i, "callFrame": {"functionName": name, "url": url, "lineNumber": 3 if url else -1, "columnNumber": 0, "scriptId": "5" if url else "0"}, "children": list(kids)}
     nodes = [frame(1, "(root)", "", (2, 3, 4)), frame(2, "(program)", ""), frame(3, "f", "file:///C:/a/x.js"), frame(4, "(idle)", "")]
     json.dump({"nodes": nodes, "samples": [2, 3, 4], "timeDeltas": [9000, 1000, 50000]}, open(p("engine.cpuprofile"), "w"))
+    good, hurt = {"nodes": [fn(1, "(root)", [2, 3]), fn(2, "hot", []), fn(3, "cold", [])], "samples": [2, 3, 3, 3], "timeDeltas": [100] * 4}, []
+    for bad_ in ({}, {"timeDeltas": [100]}, {"timeDeltas": [100, None, 100, 100]}, {"nodes": good["nodes"] + [fn(4, "a", [5]), fn(5, "b", [4])], "samples": [2, 3, 4, 5]},
+                 {"nodes": good["nodes"][:2] + [dict(fn(3, "cold", []), positionTicks=[{"line": 1}])]}):
+        json.dump(dict(good, **bad_), open(p("hurt.cpuprofile"), "w"))
+        code, out = run("flame.py", "cpuprofile", p("hurt.cpuprofile"), "--out", T, "--name", "hurt")
+        hurt.append((code != 0, "I cannot read" in out, "Traceback" in out))
+    check("flame: a profile with missing times or a ring in it is refused", hurt == [(False, False, False)] + [(True, True, False)] * 4, str(hurt))
     out = flame.read_cpuprofile(p("engine.cpuprofile"))
     check("flame: the engine's own work counts, waiting does not", sum(out.values()) == 10000 and len(out) == 2, str(out))
     json.dump({"nodes": nodes, "samples": [3] * 9 + [2] * 3}, open(p("no_times.cpuprofile"), "w"))
@@ -381,7 +395,17 @@ with tempfile.TemporaryDirectory() as T:
         glued = [heatmap.label_of(n, c) for n, c in (("python.exe", r"python -Xutf8 jobs\a.py SECRET1.py"), ("python.exe", r'python -Wignore -B "C:\my jobs\b.py"'), ("python.exe", 'python -W"ignore:see SECRET1.py" jobs/c.py'),
                  ("pwsh.exe", r'pwsh -NoProfile "jobs\Night Shift.ps1" -mode SECRET1.ps1'), ("powershell.exe", 'powershell "SECRET1 notes.ps1"'), ("cmd.exe", r"cmd /c @jobs\build.cmd"), ("cmd.exe", "cmd /c @echo.SECRET1.cmd"))]
         store = [heatmap.label_of(n, c) for n, c in (("python3.12.exe", r"python3.12.exe -u jobs\a.py SECRET1.py"), ("python3.exe", "python3 -c \"print('SECRET1.py')\""), ("pythonw3.13.exe", "pythonw3.13 jobs/b.pyw"), ("python3.11.exe", "python3.11 -m http.server"))]
-        check("heatmap: the Python of the Microsoft Store shows its scripts, too", store == [r"jobs\a.py", "python3", r"jobs\b.pyw", "python3.11 -m http.server"], str(store))
+        check("heatmap: the Python of the Microsoft Store shows its scripts, too", store == [r"jobs\a.py", "python3", r"jobs\b.pyw", "python -m http.server"], str(store))
+        pair = [heatmap.label_of(*x) for x in (("cmd.exe", "cmd /c python3.12 -m pip list"), ("python3.12.exe", "python3.12  -m pip list"), ("py.exe", "py -m pip list"))]
+        launch = [heatmap.label_of(*x) for x in (("py.exe", r"py -3.12 jobs\a.py SECRET1"), ("pyw.exe", r"pyw jobs\a.py"), ("cmd.exe", r"cmd /c py -V:3.12 jobs\a.py"), ("py.exe", "py -c SECRET1.py"))]
+        once = [heatmap.passed_on(*x) for x in ((r"cmd /c py -3 jobs\a.py x", r"py  -3 jobs\a.py x", "cmd.exe"), (r"py  -3 jobs\a.py x", r'"C:\P\python.exe" jobs\a.py x', "py.exe"),
+                                                (r"py jobs\a.py x", r"C:\P\python.exe jobs\a.py y", "py.exe"))]
+        check("heatmap: a script behind the py launcher shows, and is one start", launch == [r"jobs\a.py"] * 3 + ["py"] and once == [True, True, False], str((launch, once)))
+        check("heatmap: the same job has the same name, whichever Python runs it", pair == ["python -m pip"] * 3, str(pair))
+        for x in (r"C:\one\src\main.py", r"C:\two\src\main.py", "C:/two/src/MAIN.py", r"src\main.py", r"C:\one\src\only.py"):
+            heatmap.label_of("python.exe", 'python "%s" SECRET1' % x)
+        many = {k: len(v) for k, v in heatmap.PATHS.items() if k in (r"src\main.py", r"src\only.py")}
+        check("heatmap: it knows when one name stands for two files", many == {r"src\main.py": 2, r"src\only.py": 1}, str(many))
         check("heatmap: a value glued to its option does not hide the script", glued == [r"jobs\a.py", r"my jobs\b.py", r"jobs\c.py", r"jobs\Night Shift.ps1", "powershell", r"jobs\build.cmd", "cmd"], str(glued))
         check("heatmap: a script behind start /min still shows", heatmap.label_of("cmd.exe", r'cmd /c start "" /min /b jobs\nightly.cmd') == r"jobs\nightly.cmd", "")
         os.makedirs(p("skill/scripts"), exist_ok=True)
@@ -484,8 +508,8 @@ with tempfile.TemporaryDirectory() as T:
         seen = world([(50, 0, "powershell.exe", 1), (51, 5, "python.exe", 50)], {50: "powershell -Command \"python 'C:/my jobs/old.py' --x 1\"", 51: '"C:\\Py\\python.exe" "C:/my jobs/old.py" --x 1'})
         check("heatmap: a script behind PowerShell is one start, whatever the quotes", seen == {r"my jobs\old.py": 1}, str(seen))
         seen = world([(50, 0, "py.exe", 1), (51, 5, "python.exe", 50), (52, 9, "python.exe", 51)],
-                     {51: r"C:\my\venv\Scripts\python.exe C:\a\old.py --x 1", 52: '"C:\\Program Files\\Py\\python.exe" C:\\a\\old.py --x 1'})
-        check("heatmap: the python of a virtual environment starts the real one, and that is one start", seen == {"py": 1, r"a\old.py": 1}, str(seen))
+                     {50: r"py -3 C:\a\old.py --x 1", 51: r"C:\my\venv\Scripts\python.exe C:\a\old.py --x 1", 52: '"C:\\Program Files\\Py\\python.exe" C:\\a\\old.py --x 1'})
+        check("heatmap: the python of a virtual environment starts the real one, and that is one start", seen == {r"a\old.py": 1}, str(seen))
         seen = world([(51, 5, "python.exe", 1), (52, 9, "python.exe", 51)], {51: r"python C:\one\src\run.py C:\two\src\run.py", 52: r"python C:\two\src\run.py"})
         check("heatmap: a script that starts another one of the same name is two starts", seen == {r"src\run.py": 2}, str(seen))
         seen = world([(51, 5, "bash.exe", 1), (52, 9, "sh.exe", 51)], {51: r"bash C:/one/src/run.sh C:/two/src/run.sh", 52: r"sh C:/two/src/run.sh"})
@@ -609,6 +633,8 @@ with tempfile.TemporaryDirectory() as T:
         open(p("runs/heatmap-empty.json"), "w").close()
         json.dump(dict(old, seconds=None), open(p("runs/heatmap-null.json"), "w", encoding="utf-8"))
         other = run("heatmap.py", "--seconds", "3", "--out", p("runs"), "--name", "b", "--compare", "last")
+        again = run("heatmap.py", "--seconds", "1", "--out", p("runs"), "--name", "e", "--compare", "last")
+        check("heatmap: --compare last says so when it passes over a newer run", "SINCE " in again[1] and "There is a newer run, but it took 3 s" in again[1], again[1])
         null = run("heatmap.py", "--seconds", "1", "--out", p("runs"), "--name", "d", "--compare", p("runs/heatmap-null.json"))
         check("heatmap: a recording that does not say how long it was is no crash", null[0] != 0 and "STOPPED" in null[1] and "Traceback" not in null[1], str(null))
         broken = run("heatmap.py", "--seconds", "1", "--out", p("runs"), "--name", "c", "--compare", p("runs/heatmap-empty.json"))

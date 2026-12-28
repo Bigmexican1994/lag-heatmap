@@ -2,6 +2,7 @@
 
     python heatmap.py [--seconds 90] [--every 1] [--top 22] [--out DIR] [--name LABEL]
     python heatmap.py --compare last           also say what grew and what shrank since the last run
+                                               that took about as long
     python heatmap.py --compare FILE.json      ... or since a run you name
 
 Runs are kept in the skill's own runs folder, so any two days can be compared.
@@ -40,7 +41,7 @@ ntdll.NtQueryInformationProcess.argtypes = [ctypes.c_void_p, ctypes.c_ulong, cty
 HOSTS = {"powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "cmd.exe", "python.exe", "pythonw.exe", "node.exe",
          "bash.exe", "sh.exe", "git.exe", "schtasks.exe", "tasklist.exe", "nvidia-smi.exe", "conhost.exe", "curl.exe", "wmic.exe"}
 SCRIPT_HOSTS = {"powershell.exe", "pwsh.exe", "wscript.exe", "cscript.exe", "cmd.exe", "python.exe", "pythonw.exe", "node.exe", "bash.exe", "sh.exe"}
-PYTHONS = {"python3.exe"} | {"python%s3.%d.exe" % (w, n) for w in ("", "w") for n in range(6, 30)}      # the one from the Microsoft Store has its number in its name
+PYTHONS = {"python3.exe", "py.exe", "pyw.exe"} | {"python%s3.%d.exe" % (w, n) for w in ("", "w") for n in range(6, 30)}      # the one from the Microsoft Store has its number in its name. py picks a Python and starts it
 HOSTS |= PYTHONS
 SCRIPT_HOSTS |= PYTHONS
 EXT = r"\.(?:ps1|vbs|pyw?|m?js|cjs|bat|cmd|sh)"
@@ -146,13 +147,19 @@ def _is_file(path):
     return kind in (2, 3, 6) and os.path.isfile(path)                   # a stick, a disk, a disk in memory. 4 is a network drive
 
 
+PATHS = collections.defaultdict(set)            # folder\file -> every full path that it was short for
+
+
 def _named(w):
     """folder\\file if this word is a script by its ending, or nothing."""
     if not re.fullmatch(r"[^\"|<>*?;,=]+" + EXT, w, re.I) or re.search(EXT + r"\s", w, re.I):       # ; , and = separate words for cmd, so it can be two things.
         return ""                                                   # and "x.cmd my notes.py" is a script and its words, not one name
     p = w.replace("/", "\\")
     folder = os.path.basename(os.path.dirname(p))
-    return (folder + "\\" if folder and not folder.endswith(":") else "") + os.path.basename(p)
+    label = (folder + "\\" if folder and not folder.endswith(":") else "") + os.path.basename(p)
+    if re.match(r"[A-Za-z]:\\|\\\\", p):
+        PATHS[label].add(os.path.normpath(p).lower())
+    return label
 
 
 # options that are followed by a value, so that the value is never taken for the script
@@ -165,8 +172,9 @@ VALUE = {"python": {"-W", "-X"}, "node": {"-r", "--require", "--import", "--load
 FILE = ("-file", "-f", "-fi", "-fil")           # PowerShell's option for "run this script file"
 
 
+WHICH = r"-\d[\d.]*(?:-\d+)?|-V:\S+"           # py -3.12 x.py: which Python it has to be
 # options that stand alone. After any other one the next word may be its value, so then no name is shown at all
-ALONE = {"python": r"-[bBdEiIOPqsSuvx]+|-[WX].+|--",
+ALONE = {"python": r"-[bBdEiIOPqsSuvx]+|-[WX].+|--|" + WHICH,
          "bash": r"-[abefhiklmnprtuvxBCEHPT]+|--|--(login|norc|noprofile|posix|verbose|restricted|noediting)",
          "node": r"--|-i|--no-[\w-]+|--[\w-]+=.*|--inspect(-brk|-wait)?|--watch|--test|--expose[-_]gc|--enable-source-maps|--harmony|--interactive"
                  r"|--preserve-symlinks(-main)?|--trace-(warnings|deprecation|uncaught|exit|gc)|--throw-deprecation|--pending-deprecation"
@@ -286,7 +294,7 @@ def label_of(name, cmd):
     if name.lower() not in SCRIPT_HOSTS or len(words) < 2:
         return short
     found = _script_in(short.lower(), cmd[words[1][1]:])
-    return found.replace("python -m", short + " -m", 1) if found and short.lower().startswith("py") else found or short
+    return found or short
 
 
 GAMES = {"cod", "cs2", "valorant-win64-shipping", "fortniteclient-win64-shipping", "r5apex", "r5apex_dx12", "overwatch",
@@ -339,6 +347,8 @@ def passed_on(boss, kid, name):
         return False
     flat = lambda s: re.sub(r"[\s\"'()]+", " ", s).strip()
     own, told = (flat(x[w[1][1]:]) for x, w in zip((boss, kid), cut))
+    if name in ("py.exe", "pyw.exe"):
+        own = re.sub("^(?:%s) " % WHICH, "", own)       # that was meant for py. The Python that it starts does not get it
     if name not in ("cmd.exe", "powershell.exe", "pwsh.exe", "bash.exe", "sh.exe"):
         return told == own and flat(cut[0][0][0]).lower() != flat(cut[1][0][0]).lower()
     host, i = "cmd" if name == "cmd.exe" else "bash" if name in ("bash.exe", "sh.exe") else "powershell", 1
@@ -421,7 +431,7 @@ def watch(seconds, every, look):
             top[lab] = (pid, c / dur)
     return {"seconds": dur, "every": every, "looks": n, "cols": cols, "cores": {k: sum(r.values()) / dur for k, r in rows.items()},
             "rows": {k: [round(r.get(i, 0) / (every if i < cols - 1 else max(dur - (cols - 1) * every, 0.01)), 4) for i in range(cols)] for k, r in rows.items()}, "top_pid": top,
-            "mem": dict(mem), "io": dict(io), "starts": dict(starts), "procs": len(prev), "look_ms": 1000 * sum(look_cost) / len(look_cost),
+            "same_name": {k: len(PATHS[k]) for k in rows if len(PATHS.get(k, ())) > 1}, "mem": dict(mem), "io": dict(io), "starts": dict(starts), "procs": len(prev), "look_ms": 1000 * sum(look_cost) / len(look_cost),
             "game": game_running({v[0] for v in prev.values()}), "full_screen": full_screen()}
 
 
@@ -527,13 +537,14 @@ def main():
             return os.path.getmtime(f)
         except OSError:
             return 0.0
-    before, others = a.compare, 0
+    before, others, newer = a.compare, 0, 0
     if before == "last":                            # the newest run of about the same length, or none
         past = sorted((os.path.join(a.out, f) for f in (os.listdir(a.out) if os.path.isdir(a.out) else []) if f.startswith("heatmap-") and f.endswith(".json")), key=age)
         past = [(f, d) for f, d in ((f, saved(f)) for f in past) if d]
         others = len(past)
-        past = [f for f, d in past if 0.6 <= d["seconds"] / a.seconds <= 1.7]
-        before = past[-1] if past else None
+        fit = [f for f, d in past if 0.6 <= d["seconds"] / a.seconds <= 1.7]
+        before = fit[-1] if fit else None
+        newer = past[-1][1]["seconds"] if fit and past[-1][0] != before else 0
     old = saved(before) if before else None                                     # read it now: this run may write over it
     if before and not old:
         sys.exit("STOPPED: I cannot read %s. It has to be a heatmap-*.json that this script wrote." % before)
@@ -559,8 +570,12 @@ def main():
                                                                  d["io"].get(k, 0) / 2**20 / d["seconds"]) + (d["top_pid"].get(k, (0, 0))[0] or "ended", d["top_pid"].get(k, (0, 0))[1])))
     print("\nRANKED BY MEMORY PROMISED: " + " | ".join("%s %.2f" % (k, v / 2**30) for k, v in sorted(d["mem"].items(), key=lambda x: -x[1])[:12]))
     print("STARTED MOST, a minute, at least (%.0f in all): " % (60 * sum(d["starts"].values()) / d["seconds"]) + (" | ".join("%s %.0f" % (k, 60 * v / d["seconds"]) for k, v in sorted(d["starts"].items(), key=lambda x: -x[1])[:10]) or "nothing"))
+    if d["same_name"]:
+        print("SAME NAME, DIFFERENT FILES, so their numbers are added up: " + " | ".join("%s (%d files)" % x for x in d["same_name"].items()))
     if before:
         compare(d, old)
+        if newer:
+            print("  There is a newer run, but it took %.0f s. This is the last one that took about as long as this run." % newer)
     elif a.compare:
         print("\nNothing to compare with: " + ("no earlier run took about as long as this one. Use the same --seconds, or name the file." if others else "there is no earlier run in %s." % a.out))
     print("\npicture: %s.html" % base)

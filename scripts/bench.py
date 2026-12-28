@@ -85,7 +85,7 @@ def judge(b, a, unit, floor, rng):
     b, a = sorted(b), sorted(a)                             # the order they came in says nothing
     mb, ma = st.median(b), st.median(a)
     ratio = min(b + a) > 0                                  # nothing can be "x times" as much as zero
-    boots = sorted(st.median(rng.choices(b, k=len(b))) / max(st.median(rng.choices(a, k=len(a))), 1e-12) for _ in range(5000))
+    boots = sorted(st.median(rng.choices(b, k=len(b))) / st.median(rng.choices(a, k=len(a))) for _ in range(5000)) if ratio else [0] * 5000
     lo, hi = boots[125], boots[4874]
     p, lean = luck(b, a)
     print("before: middle %.4g %s (best %.4g, worst %.4g, %d runs)" % (mb, unit, min(b), max(b), len(b)))
@@ -109,7 +109,7 @@ def main():
     ap.add_argument("--after")
     ap.add_argument("--numbers", nargs=2, metavar=("BEFORE", "AFTER"))
     ap.add_argument("-n", type=int, default=15)
-    ap.add_argument("--unit", default="s")
+    ap.add_argument("--unit")
     ap.add_argument("--floor", type=float, default=0.03)
     ap.add_argument("--same-output", action="store_true", help="fail if the two print different things")
     ap.add_argument("--answer-only", action="store_true", help="with --same-output: leave the error stream out of it")
@@ -125,7 +125,7 @@ def main():
             sys.exit("STOPPED: each file has to hold numbers and nothing else, one per line. " + str(e))
         if not b or not a or not all(math.isfinite(v) for v in b + a):
             sys.exit("STOPPED: a file is empty, or one of its readings is not a number (nan or inf). Leave that reading out, or measure again.")
-        judge(b, a, x.unit if x.unit != "s" else "", x.floor, rng)
+        judge(b, a, x.unit or "", x.floor, rng)
         return 0
     if not (x.before and x.after):
         ap.error("give --before and --after, or --numbers")

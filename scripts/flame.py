@@ -86,6 +86,15 @@ def read_cpuprofile(path):
         # every function has one caller, nobody is his own, and every look belongs to a function that is in the file
         if not whole or len(set(kids)) < len(kids) or not set(kids) | set(p.get("samples", [])) <= set(nodes) or len(set(nodes) - set(kids)) != 1:
             raise ValueError("damaged")
+        reach, todo = set(), list(set(nodes) - set(kids))       # from the first one on down. Whoever cannot be reached is in a ring that never ends
+        while todo:
+            nid = todo.pop()
+            reach.add(nid)
+            todo += nodes[nid].get("children", [])
+        times = p.get("timeDeltas") or []
+        numbers = times + [t[k] for n in p["nodes"] for t in n.get("positionTicks", []) for k in ("ticks", "line")]
+        if reach != set(nodes) or times and len(times) != len(p.get("samples", [])) or not all(isinstance(x, (int, float)) for x in numbers):
+            raise ValueError("damaged")
     except (OSError, ValueError, TypeError, KeyError):
         sys.exit("I cannot read %s as a profile. It has to be a .cpuprofile file from Node or Chrome." % os.path.basename(path or "nothing"))
     parent = {c: n["id"] for n in p["nodes"] for c in n.get("children", [])}
