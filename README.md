@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Bigmexican1994/lag-heatmap/actions/workflows/tests.yml"><img src="https://github.com/Bigmexican1994/lag-heatmap/actions/workflows/tests.yml/badge.svg" alt="tests"></a>
+  <a href="https://github.com/chrispybytes/lag-heatmap/actions/workflows/tests.yml"><img src="https://github.com/chrispybytes/lag-heatmap/actions/workflows/tests.yml/badge.svg" alt="tests"></a>
 </p>
 
 A skill for [Claude Code](https://claude.com/claude-code). Say "why is my PC slow?", "why is this app lagging?" or "make this script faster", and it measures first instead of guessing.
@@ -16,7 +16,7 @@ Guesses about what is slow are often wrong. The first time this was used, the ob
 ## Install
 
 ```
-git clone https://github.com/Bigmexican1994/lag-heatmap "$HOME/.claude/skills/lag-heatmap"
+git clone https://github.com/chrispybytes/lag-heatmap "$HOME/.claude/skills/lag-heatmap"
 ```
 
 That line works in PowerShell, Mac and Linux. In the old Command Prompt, put `%USERPROFILE%` where it says `$HOME`, and write `cd /d` where it says `cd`.
@@ -118,7 +118,7 @@ Measured before and after on the day this was built, each pair on the same PC:
 | A timer script reading the path of all 530 programs, one at a time | 17.4 s | 0.05 s |
 | Closed programs that Windows never threw away | 17,273 on the books, 73 minutes after a restart | a few dozen, hours after the fix |
 
-The last one turned into its own tool: [zombie-alarm](https://github.com/Bigmexican1994/zombie-alarm).
+The last one turned into its own tool: [zombie-alarm](https://github.com/chrispybytes/zombie-alarm).
 
 ## What stays on your computer
 
@@ -146,8 +146,8 @@ Everything. The scripts send nothing anywhere. Pictures and data go in `runs/`, 
 
 ## Help out
 
-Found a wrong number or a program it labels badly? [Open an issue](https://github.com/Bigmexican1994/lag-heatmap/issues). See [CONTRIBUTING.md](CONTRIBUTING.md).
+Found a wrong number or a program it labels badly? [Open an issue](https://github.com/chrispybytes/lag-heatmap/issues). See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-Copyright (c) 2026 [Bigmexican1994](https://github.com/Bigmexican1994). MIT: use it, change it, share it, and keep that copyright line with it. See [LICENSE](LICENSE). Built with Claude Code.
+Copyright (c) 2026 [chrispybytes](https://github.com/chrispybytes). MIT: use it, change it, share it, and keep that copyright line with it. See [LICENSE](LICENSE). Built with Claude Code.
